@@ -1,0 +1,207 @@
+#!/usr/bin/env python3
+# <===================================================>
+
+#   ██████╗ ██████╗ ███████╗██████╗  ██████╗ ██╗  ██╗
+#   ██╔══██╗██╔══██╗██╔════╝██╔══██╗██╔═══██╗╚██╗██╔╝
+#   ██████╔╝██║  ██║█████╗  ██████╔╝██║   ██║ ╚███╔╝
+#   ██╔═══╝ ██║  ██║██╔══╝  ██╔══██╗██║   ██║ ██╔██╗
+#   ██║     ██████╔╝██║     ██████╔╝╚██████╔╝██╔╝ ██╗
+#   ╚═╝     ╚═════╝ ╚═╝     ╚═════╝  ╚═════╝ ╚═╝  ╚═╝
+
+# <===================================================>
+#                  @Author: TheWisker
+# <===================================================>
+#         PDF Page and Box Selection Utility
+# <===================================================>
+#  [Imports] Stdlib & Tkinter:
+# <===================================================>
+from re import Match
+from typing import Never, cast
+import sys, os, subprocess, re
+# <===================================================>
+import tkinter as tk
+from tkinter import ttk
+# <===================================================>
+#  [Functional] PDFBox:
+# <===================================================>
+#  Extract total number of pages using pdfinfo
+# <===================================================>
+def get_total_pages(file: str) -> int:
+    try:
+        pdfinfo_out: str = subprocess.check_output(['pdfinfo', file], text=True)
+        match: Match[str] | None = re.search(r'Pages:\s+(\d+)', pdfinfo_out)
+        return int(match.group(1)) if match else 1
+    except Exception:
+        sys.exit(1)
+# <===================================================>
+#  Render specific PDF page to ppm and load it
+# <===================================================>
+def load_page(page_num: int) -> None:
+    global photo, height, current_page, final_coords, rect_id
+    # Set current page globally
+    current_page = page_num
+    final_coords = ''
+    # Remove selection if any
+    if rect_id:
+        canvas.delete(rect_id)
+        rect_id = None
+    # Set confirm button state to disabled
+    _ = btn_confirm.config(state='disabled')
+    try:
+        out_prefix: str = tmp_img_path.replace('.ppm', '')
+        # Use external program to convert a PDF page to an image
+        _ = subprocess.run(['pdftoppm', '-r', '72', '-f', str(page_num), '-l', str(page_num), '-singlefile', pdf_path, out_prefix], check=True, stderr=subprocess.DEVNULL)
+    except Exception:
+        sys.exit(1)
+    # Exit with error if temp image doesnt exist
+    if not os.path.exists(tmp_img_path): sys.exit(1)
+    # Load temp image into a widget
+    photo = tk.PhotoImage(file=tmp_img_path)
+    height = photo.height()
+    # Configure canvas to show PDF page
+    _ = canvas.config(width=photo.width(), height=height)
+    _ = canvas.itemconfig(img_on_canvas, image=photo)
+    # Update label and buttons states
+    _ = page_label.config(text=f'Page {current_page} of {total_pages}')
+    _ = btn_prev.config(state='normal' if (current_page != 1) else 'disabled')
+    _ = btn_next.config(state='normal' if (current_page != total_pages) else 'disabled')
+    # Set window title
+    root.title(f'Select Signature Area - Page {current_page}')
+# <===================================================>
+#  Pagination control logic (prev & next)
+# <===================================================>
+def prev_page() -> None:
+    if (current_page != 1): load_page(current_page - 1)
+# <===================================================>
+def next_page() -> None:
+    if (current_page != total_pages): load_page(current_page + 1)
+# <===================================================>
+#  Stdout output for bash integration
+# <===================================================>
+def accept_selection() -> None:
+    if final_coords:
+        print(f'{current_page} {final_coords}')
+        on_closing()
+# <===================================================>
+#  Mouse Event: Start drawing box
+# <===================================================>
+def on_press(event: tk.Event) -> None:
+    global start_x, start_y, rect_id, final_coords
+    # Store start coordinate globally
+    start_x, start_y = event.x, event.y
+    # Remove selection if any
+    if rect_id:  canvas.delete(rect_id)
+    # Create selection
+    rect_id = canvas.create_rectangle(start_x, start_y, start_x, start_y, outline='red', width=2)
+    final_coords = ''
+    # Set confirm button state to disabled
+    _ = btn_confirm.config(state='disabled')
+# <===================================================>
+#  Mouse Event: Drag boundaries
+# <===================================================>
+def on_drag(event: tk.Event) -> None:
+    # Update selection coordinates
+    canvas.coords(cast(int, rect_id), start_x, start_y, event.x, event.y)
+# <===================================================>
+#  Mouse Event: Finalize boundaries & save coords
+# <===================================================>
+def on_release(event: tk.Event) -> None:
+    global final_coords
+    # Get sorted coordinates
+    x1, x2 = sorted([start_x, event.x])
+    y1_img, y2_img = sorted([start_y, event.y])
+    # Ignore accidental empty clicks
+    if (x1 == x2) or (y1_img == y2_img): return
+    # Compute real vertical coordinates relative to img
+    y1: int = height - y2_img
+    y2: int = height - y1_img
+    # Store final coords globally
+    final_coords = f'{int(x1)},{int(y1)},{int(x2)},{int(y2)}'
+    # Set confirm button state to enabled
+    _ = btn_confirm.config(state='normal')
+# <===================================================>
+#  Clean temporary files and exit normally
+# <===================================================>
+def on_closing() -> None:
+    # Clean temp image
+    if os.path.exists(tmp_img_path):
+        os.remove(tmp_img_path)
+    root.destroy()
+# <===================================================>
+#  Clean temporary files and exit with error code
+# <===================================================>
+def manual_close() -> Never:
+    # Clean temp image
+    if os.path.exists(tmp_img_path):
+        os.remove(tmp_img_path)
+    sys.exit(1)
+# <===================================================>
+#  [Sequential] PDFBox:
+# <===================================================>
+#  Check arguments are exactly one
+# <===================================================>
+if len(sys.argv) != 2: sys.exit(1)
+# <===================================================>
+#  Define global variables
+# <===================================================>
+pdf_path: str = sys.argv[1]
+tmp_img_path = '/tmp/pdfbox_coords.ppm'
+total_pages: int = get_total_pages(pdf_path)
+# <===================================================>
+current_page = 1
+photo: tk.PhotoImage | None = None
+rect_id: int | None = None
+start_x: int = 0
+start_y: int = 0
+height: int = 0
+final_coords: str = ''
+# <===================================================>
+#  Tkinter Window Initialization
+# <===================================================>
+root = tk.Tk()
+root.title('Select Signature Area')
+root.geometry('900x900')
+# <===================================================>
+#  UI Layout Frames Definition
+# <===================================================>
+top_frame = ttk.Frame(root)
+top_frame.pack(side='top', fill='x', pady=5)
+# <===================================================>
+canvas_frame = tk.Frame(root, bg='gray')
+canvas_frame.pack(fill='both', expand=True)
+# <===================================================>
+bottom_frame = ttk.Frame(root)
+bottom_frame.pack(side='bottom', fill='x', pady=10)
+# <===================================================>
+#  Canvas Setup
+# <===================================================>
+canvas = tk.Canvas(canvas_frame, cursor='cross')
+canvas.place(relx=0.5, rely=0.5, anchor='center')
+img_on_canvas: int = canvas.create_image(0, 0, anchor='nw')
+# <===================================================>
+#  Widgets Population
+# <===================================================>
+btn_prev = ttk.Button(top_frame, text='Previous', command=prev_page)
+btn_prev.pack(side='left', padx=10)
+# <===================================================>
+page_label = ttk.Label(top_frame, text='')
+page_label.pack(side='left', expand=True)
+# <===================================================>
+btn_next = ttk.Button(top_frame, text='Next', command=next_page)
+btn_next.pack(side='right', padx=10)
+# <===================================================>
+btn_confirm = ttk.Button(bottom_frame, text='Confirm Area', command=accept_selection, state='disabled')
+btn_confirm.pack(pady=5)
+# <===================================================>
+#  Event Bindings
+# <===================================================>
+_ = canvas.bind('<ButtonPress-1>', on_press)
+_ = canvas.bind('<B1-Motion>', on_drag)
+_ = canvas.bind('<ButtonRelease-1>', on_release)
+root.protocol('WM_DELETE_WINDOW', manual_close)
+# <===================================================>
+#  Main Loop Execution
+# <===================================================>
+load_page(1)
+root.mainloop()
+# <===================================================>

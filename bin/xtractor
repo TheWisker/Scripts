@@ -1,0 +1,342 @@
+#!/bin/bash
+# <=====================================================================>
+
+#   ██╗  ██╗████████╗██████╗  █████╗  ██████╗████████╗ ██████╗ ██████╗
+#   ╚██╗██╔╝╚══██╔══╝██╔══██╗██╔══██╗██╔════╝╚══██╔══╝██╔═══██╗██╔══██╗
+#    ╚███╔╝    ██║   ██████╔╝███████║██║        ██║   ██║   ██║██████╔╝
+#    ██╔██╗    ██║   ██╔══██╗██╔══██║██║        ██║   ██║   ██║██╔══██╗
+#   ██╔╝ ██╗   ██║   ██║  ██║██║  ██║╚██████╗   ██║   ╚██████╔╝██║  ██║
+#   ╚═╝  ╚═╝   ╚═╝   ╚═╝  ╚═╝╚═╝  ╚═╝ ╚═════╝   ╚═╝    ╚═════╝ ╚═╝  ╚═╝
+
+# <=====================================================================>
+#                         @Author: TheWisker
+# <=====================================================================>
+#           Smart Video Extractor & JDownloader Queue Manager
+# <=====================================================================>
+#  [Imports] Input/Output & Utils:
+# <=====================================================================>
+source "$(dirname "${BASH_SOURCE[0]}")/../lib/inout"
+source "$(dirname "${BASH_SOURCE[0]}")/../lib/utils"
+# <=====================================================================>
+#  [Configuration] Constants & Defaults:
+# <=====================================================================>
+SCRIPT_JS="$(dirname "${BASH_SOURCE[0]}")/../lib/xtractor/xtractor.js"
+# <=====================================================================>
+CACHE_ROOT="${HOME}/.cache/xtractor"
+NODE_ROOT="${CACHE_ROOT}/node_modules"
+JD_WATCH_DIR="${HOME}/.cache/folderwatch"
+DEFAULT_DL_DIR="${HOME}/Downloads/Xtractor"
+# <=====================================================================>
+#  [Variables] Title:
+# <=====================================================================>
+TITLE="
+██╗  ██╗████████╗██████╗  █████╗  ██████╗████████╗ ██████╗ ██████╗
+╚██╗██╔╝╚══██╔══╝██╔══██╗██╔══██╗██╔════╝╚══██╔══╝██╔═══██╗██╔══██╗
+ ╚███╔╝    ██║   ██████╔╝███████║██║        ██║   ██║   ██║██████╔╝
+ ██╔██╗    ██║   ██╔══██╗██╔══██║██║        ██║   ██║   ██║██╔══██╗
+██╔╝ ██╗   ██║   ██║  ██║██║  ██║╚██████╗   ██║   ╚██████╔╝██║  ██║
+╚═╝  ╚═╝   ╚═╝   ╚═╝  ╚═╝╚═╝  ╚═╝ ╚═════╝   ╚═╝    ╚═════╝ ╚═╝  ╚═╝"
+# <=====================================================================>
+#  [Functional] Xtractor:
+# <=====================================================================>
+#  NPM Environment Setup
+# <=====================================================================>
+setup_environment() {
+    # Check if node environment is ready
+    if [ ! -d "$NODE_ROOT" ]; then
+        output "Initializing NodeJS environment..." PURPLE
+        mkdir -p "$NODE_ROOT"
+        # Initialize npm project and install dependencies
+        (
+            cd "$CACHE_ROOT" || return 1
+            npm init -y &>/dev/null
+            start_spinner "Installing Puppeteer & Plugins"
+            npm install puppeteer puppeteer-extra puppeteer-extra-plugin-stealth puppeteer-extra-plugin-adblocker &>/dev/null
+            stop_spinner
+        )
+        output "NodeJS environment ready!" GREEN
+    fi
+    # Set NODE_PATH so the script can find modules
+    export NODE_PATH="${NODE_ROOT}"
+}
+# <=====================================================================>
+#  [Functional] Worker Logic:
+# <=====================================================================>
+run_worker() {
+    local blacklist="$1" quality="$2" dl_dir="$3"
+    output "Started Worker (Profile: ${PROFILE_NAME}):" BLUE !
+    [ -n "$blacklist" ] && output "> Blacklist: ${blacklist}" CYAN !
+    [ -n "$quality" ] && output "> Quality Selector: ${quality}" CYAN !
+    output "> Download Dir: ${dl_dir}" CYAN
+    # Set trap for deleting log file on exit
+    trap "/tmp/xtractor_${PROFILE_NAME}.log &> /dev/null" EXIT
+    while true; do
+        if [ -s "$QUEUE_FILE" ]; then
+            stop_spinner
+            # Read first link
+            raw_link="$(head -n 1 "$QUEUE_FILE")"
+            if [[ -n "$raw_link" ]]; then
+                # Deduplication Check (Input)
+                if grep -Fxq "$raw_link" "$HISTORY_FILE"; then
+                    output "[SKIP] Input already processed: ${raw_link}" YELLOW !
+                    sed -i '1d' "$QUEUE_FILE"
+                else
+                    output "[PROCESSING] ${raw_link}" BLUE !
+                    # Define temporary stderr log for this run
+                    local js_log="/tmp/xtractor_${PROFILE_NAME}.log"
+                    # Define session Data directory
+                    local session_dir="${CACHE_ROOT}/browser_session"
+                    # Call JS Extractor (Wrapped in Xvfb to simulate screen)
+                    # Capture STDOUT to var, STDERR to log file
+                    video_src="$(xvfb-run --auto-servernum --server-args="-screen 0 1920x1080x24" node "$SCRIPT_JS" "$raw_link" "$blacklist" "$quality" "$session_dir" 2> "$js_log")"
+                    exit_code=$?
+                    # Check for Upgraded Quality tag in logs
+                    if grep -q "\[UPGRADED\]" "$js_log"; then
+                        output "[QUALITY] Quality boosted successfully!" GREEN !
+                    elif [ -n "$quality" ]; then
+                        output "[QUALITY] Quality could not be boosted..." YELLOW !
+                    fi
+                    # Switch on exit code
+                    case $exit_code in
+                        0) # SUCCESS
+                            # Deduplication Check (Output)
+                            if grep -Fxq "$video_src" "$HISTORY_FILE"; then
+                                output "> [SKIP] Result already exists: ${video_src}" YELLOW
+                                echo "${video_src}|${raw_link}" >> "$MAP_FILE"
+                                sed -i '1d' "$QUEUE_FILE"
+                            else
+                                echo "> [OK] Valid Link: ${video_src}" GREEN
+                                job_name="Xtractor_${PROFILE_NAME}_$(date +%s%N).crawljob"
+                                {
+                                    echo "text=${video_src}"
+                                    echo "packageName=Xtractor_${PROFILE_NAME}"
+                                    echo "autoStart=TRUE"
+                                    echo "downloadFolder=${dl_dir}"
+                                    echo "comment=Xtractor_${PROFILE_NAME} | ${raw_link}"
+                                    echo "deepAnalyseEnabled=false"
+                                } > "/tmp/${job_name}"
+                                mv "/tmp/${job_name}" "${JD_WATCH_DIR}/${job_name}"
+                                # Update History & Map
+                                echo "$raw_link" >> "$HISTORY_FILE"
+                                echo "$video_src" >> "$HISTORY_FILE"
+                                echo "${video_src}|${raw_link}" >> "$MAP_FILE"
+                                # Success: Remove from queue
+                                sed -i '1d' "$QUEUE_FILE"
+                            fi
+                            ;;
+                        2) # BLACKLISTED
+                            output "[BLACKLIST] Result matched exclusion pattern!" RED
+                            # Conservative: Rotate to end
+                            echo "$raw_link" >> "$QUEUE_FILE"
+                            sed -i '1d' "$QUEUE_FILE"
+                            sleep 1
+                            ;;
+                        *) # ERROR / TIMEOUT
+                            output "[ERROR] Extraction failed or empty." RED
+                            # Conservative: Rotate to end
+                            sed -i '1d' "$QUEUE_FILE"
+                            echo "$raw_link" >> "$QUEUE_FILE"
+                            sleep 1
+                            ;;
+                    esac
+                    # Cleanup log
+                    rm -f "$js_log"
+                fi
+            fi
+        else
+            start_spinner "Waiting for jobs"
+            sleep 1
+        fi
+    done
+}
+# <=====================================================================>
+#  [Functional] Clipboard Listener:
+# <=====================================================================>
+run_listener() {
+    output "Started Clipboard Listener..." PURPLE
+    local last_clip=""
+    while true; do
+        curr_clip="$(xclip -selection clipboard -o 2>/dev/null)"
+        if [[ "$curr_clip" != "$last_clip" && -n "$curr_clip" ]]; then
+            last_clip="$curr_clip"
+            # Simple Regex for HTTP/HTTPS
+            if [[ "$curr_clip" =~ ^https?:// ]]; then
+                output "[NEW] Queued: ${curr_clip}" BLUE
+                echo "$curr_clip" >> "$QUEUE_FILE"
+            fi
+        fi
+        sleep 0.5
+    done
+}
+# <=====================================================================>
+#  [Sequential] Xtractor:
+# <=====================================================================>
+#  Validate dependencies
+# <=====================================================================>
+check_packages "npm" "node" "xclip" "grep" "sed" "curl" "xvfb-run:xvfb"
+# <=====================================================================>
+#  Check if profile possed, show help otherwise
+# <=====================================================================>
+if [ -z "$1" ] || [[ "$1" == "--"* ]]; then
+    output "Usage: xtractor <profile> [Options]" CYAN
+    output "Options:" CYAN !
+    output "--retry <link>          Mark the original URL of a processed link to be retried" CYAN !
+    output "--blacklist <regex>     Set a regex to blacklist invalid URLs" CYAN !
+    output "--quality <selector>    CSS Selector to click for video quality upgrade" CYAN !
+    output "--output <path>         Target download directory for JDownloader" CYAN
+    output "> Profiles store last used options." CYAN
+    _exit 1
+fi
+# <=====================================================================>
+#  Print Title
+# <=====================================================================>
+output "$TITLE" PURPLE
+# <=====================================================================>
+#  Initialize Profile
+# <=====================================================================>
+PROFILE_NAME="$1"
+# <=====================================================================>
+export  PROFILE_DIR="${CACHE_ROOT}/profiles/${PROFILE_NAME}"
+# <=====================================================================>
+export QUEUE_FILE="${PROFILE_DIR}/queue.list"
+export HISTORY_FILE="${PROFILE_DIR}/history.log"
+export MAP_FILE="${PROFILE_DIR}/relationship.map"
+export CONFIG_FILE="${PROFILE_DIR}/config.env"
+# <=====================================================================>
+#  Create Directories
+# <=====================================================================>
+mkdir -p "$PROFILE_DIR"
+mkdir -p "$JD_WATCH_DIR"
+touch "$QUEUE_FILE" "$HISTORY_FILE" "$MAP_FILE"
+# <=====================================================================>
+#  Check for Retry Mode
+# <=====================================================================>
+if [[ "$2" == "--retry" ]]; then
+    FAILED_LINK="$3"
+    if [[ -z "$FAILED_LINK" ]]; then
+        output "Usage: xtractor ${PROFILE_NAME} --retry <link>" RED
+        _exit 1
+    fi
+    output "Starting recovery for profile: ${PROFILE_NAME}" PURPLE
+    # Search for original link in map
+    ORIGINAL_LINK="$(grep -F "$FAILED_LINK" "$MAP_FILE" | tail -n 1 | cut -d'|' -f2)"
+    if [[ -z "$ORIGINAL_LINK" ]]; then
+        output "[ERROR] Origin not found in relationship.map" RED
+        output "Maybe it was processed before mapping was active." YELLOW
+        _exit 1
+    fi
+    output "-> Origin found: ${ORIGINAL_LINK}" CYAN !
+    # Remove final link from history
+    if grep -Fxq "$FAILED_LINK" "$HISTORY_FILE"; then
+        grep -vFx "$FAILED_LINK" "$HISTORY_FILE" > "${HISTORY_FILE}.tmp" && mv "${HISTORY_FILE}.tmp" "$HISTORY_FILE"
+        output "-> Removed from history (output): ${FAILED_LINK}" GREEN !
+    fi
+    # Remove original link from history
+    if grep -Fxq "$ORIGINAL_LINK" "$HISTORY_FILE"; then
+        grep -vFx "$ORIGINAL_LINK" "$HISTORY_FILE" > "${HISTORY_FILE}.tmp" && mv "${HISTORY_FILE}.tmp" "$HISTORY_FILE"
+        output "-> Removed from history (input): ${ORIGINAL_LINK}" GREEN !
+    fi
+    # 4. Re-queue original
+    echo "$ORIGINAL_LINK" >> "$QUEUE_FILE"
+    output "\n[RESTORED] Original link pushed back to queue." GREEN
+    _exit 0
+fi
+# <=====================================================================>
+#  Setup NodeJS Environment
+# <=====================================================================>
+setup_environment
+# <=====================================================================>
+#  Parse Arguments in a Loop
+# <=====================================================================>
+# Shift profile arg to parse options
+shift
+# Define variables
+ARG_BLACKLIST="" ARG_QUALITY="" ARG_OUTPUT=""
+# Loop
+while [[ "$#" -gt 0 ]]; do
+    case "$1" in
+        --blacklist) ARG_BLACKLIST="$2"; shift;;
+        --quality) ARG_QUALITY="$2"; shift;;
+        --output) ARG_OUTPUT="$2"; shift;;
+        *) output "Unknown parameter: ${1}" RED; _exit 1;;
+    esac
+    shift
+done
+# <=====================================================================>
+#  Try to Load Old Options
+# <=====================================================================>
+if [ -f "$CONFIG_FILE" ]; then
+    source "$CONFIG_FILE"
+fi
+# <=====================================================================>
+#  Determine Final Values (Flags > Config > Default)
+# <=====================================================================>
+FINAL_BLACKLIST="$ARG_BLACKLIST"
+FINAL_QUALITY="$ARG_QUALITY"
+FINAL_OUTPUT="$ARG_OUTPUT"
+# <=====================================================================>
+#  If Output is Still Empty, Use Default
+# <=====================================================================>
+[ -z "$FINAL_OUTPUT" ] && FINAL_OUTPUT="$DEFAULT_DL_DIR"
+# <=====================================================================>
+#  Check if arguments were NOT provided but config exists
+# <=====================================================================>
+if [[ -z "$ARG_BLACKLIST" && -z "$ARG_QUALITY" && -z "$ARG_OUTPUT" ]]; then
+    if [[ -n "$LAST_BLACKLIST" || -n "$LAST_QUALITY" || -n "$LAST_OUTPUT" ]]; then
+        output "Found previously used settings for profile '${PROFILE_NAME}':" PURPLE !
+        [ -n "$LAST_BLACKLIST" ] && output "> Blacklist: ${LAST_BLACKLIST}" CYAN !
+        [ -n "$LAST_QUALITY" ] && output "> Quality:   ${LAST_QUALITY}" CYAN !
+        [ -n "$LAST_OUTPUT" ] && output "> Output:    ${LAST_OUTPUT}" CYAN !
+        input opt "\nDo you want to use these settings? [Y/n] " BLUE !
+        if [[ "${opt,,}" != "n" ]]; then
+            FINAL_BLACKLIST="$LAST_BLACKLIST"
+            FINAL_QUALITY="$LAST_QUALITY"
+            FINAL_OUTPUT="$LAST_OUTPUT"
+        fi
+    fi
+else
+    # Arguments were provided, save them to config
+    # We only save non-empty values to avoid wiping config with empty runs if flags are mixed
+    [ -n "$ARG_BLACKLIST" ] && LAST_BLACKLIST="$ARG_BLACKLIST"
+    [ -n "$ARG_QUALITY" ] && LAST_QUALITY="$ARG_QUALITY"
+    [ -n "$ARG_OUTPUT" ] && LAST_OUTPUT="$ARG_OUTPUT"
+    echo "LAST_BLACKLIST='${LAST_BLACKLIST}'" > "$CONFIG_FILE"
+    echo "LAST_QUALITY='${LAST_QUALITY}'" >> "$CONFIG_FILE"
+    echo "LAST_OUTPUT='${LAST_OUTPUT}'" >> "$CONFIG_FILE"
+fi
+# <=====================================================================>
+#  Interactive Mode Selection
+# <=====================================================================>
+input MODE "Select Mode: [C]lipboard | [W]orker | [B]oth >_ " GREEN !
+# <=====================================================================>
+#  Execution
+# <=====================================================================>
+case "${MODE,,}" in
+    c|clipboard)
+        # Trap cleanup
+        trap 'output "\nStopping Listener..." RED; _exit 0' SIGINT SIGTERM
+        run_listener
+        ;;
+    w|worker)
+        # Trap cleanup
+        trap 'rm -f "/tmp/xtractor_${PROFILE_NAME}.log" &>/dev/null' EXIT
+        trap 'output "\nStopping Worker..." RED; _exit 0' SIGINT SIGTERM
+        run_worker "$FINAL_BLACKLIST" "$FINAL_QUALITY" "$FINAL_OUTPUT"
+        ;;
+    b|both)
+        # Trap cleanup
+        trap 'rm -f "/tmp/xtractor_${PROFILE_NAME}.log" &>/dev/null' EXIT
+        trap 'kill $WORKER_PID $LISTENER_PID 2>/dev/null; output "\nStopping All..." RED; _exit 0' SIGINT SIGTERM
+        run_listener &
+        LISTENER_PID=$!
+        run_worker "$FINAL_BLACKLIST" "$FINAL_QUALITY" "$FINAL_OUTPUT" &
+        WORKER_PID=$!
+        # Wait for any process
+        wait $WORKER_PID $LISTENER_PID
+        ;;
+    *)
+        output "Invalid mode selected." RED
+        _exit 1
+        ;;
+esac
+# <=====================================================================>

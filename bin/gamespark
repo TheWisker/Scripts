@@ -1,0 +1,190 @@
+#!/bin/bash
+# <==============================================================================>
+
+#    ██████╗  █████╗ ███╗   ███╗███████╗███████╗██████╗  █████╗ ██████╗ ██╗  ██╗
+#   ██╔════╝ ██╔══██╗████╗ ████║██╔════╝██╔════╝██╔══██╗██╔══██╗██╔══██╗██║ ██╔╝
+#   ██║  ███╗███████║██╔████╔██║█████╗  ███████╗██████╔╝███████║██████╔╝█████╔╝
+#   ██║   ██║██╔══██║██║╚██╔╝██║██╔══╝  ╚════██║██╔═══╝ ██╔══██║██╔══██╗██╔═██╗
+#   ╚██████╔╝██║  ██║██║ ╚═╝ ██║███████╗███████║██║     ██║  ██║██║  ██║██║  ██╗
+#    ╚═════╝ ╚═╝  ╚═╝╚═╝     ╚═╝╚══════╝╚══════╝╚═╝     ╚═╝  ╚═╝╚═╝  ╚═╝╚═╝  ╚═╝
+
+# <==============================================================================>
+#                              @Author: TheWisker
+# <==============================================================================>
+#                 Launches a game ensuring environment is proper
+# <==============================================================================>
+#  Configuration:
+# <==============================================================================>
+#  This script can be configured per-user and per-game by making use of
+#  the config file located in $CONFPATH, ususally '${HOME}/.config/gamespark'.
+#
+#  For this we simply need to write code entries to the config file of the form:
+#
+#  <#> GAME_NAME <#>
+#  bash_code...
+#  <#> ANYTHING <#>
+#
+#  Then, it will execute before running the game allowing us to do anything!
+#
+#  Also, we have access to some script variables which can control its behaviour:
+#
+#  - declare -a extra -> Entries added will be appended as command arguments
+#  - declare -A SKIP -> Service entries set to 1 will be skipped and not stopped
+#  - declare -a SERVICES -> Service entries added may be stopped if not skipped
+#  - NOVARS -> If declared no DXVK/PROTON variables will be set
+# <==============================================================================>
+#  [Imports] Input/Output & Utils:
+# <==============================================================================>
+source "$(dirname "${BASH_SOURCE[0]}")/../lib/inout"
+source "$(dirname "${BASH_SOURCE[0]}")/../lib/utils"
+# <==============================================================================>
+#  Variables:
+# <==============================================================================>
+#  Path to audit file
+# <==============================================================================>
+AUDITPATH="${HOME}/.local/share/gamespark.audit"
+# <==============================================================================>
+#  Path to config file
+# <==============================================================================>
+CONFPATH="${HOME}/.config/gamespark"
+# <==============================================================================>
+#  Associative array to check if they were started to restart them after gaming
+# <==============================================================================>
+declare -A STATE=()
+# <==============================================================================>
+#  Associative array to optionally skip disabling some services
+# <==============================================================================>
+declare -A SKIP=()
+# <==============================================================================>
+#  Services to consider stopping if not skipped
+# <==============================================================================>
+SERVICES=(light-locker syncthing dropbox thunar)
+# <==============================================================================>
+#  [Sequential] Gamespark:
+# <==============================================================================>
+#  Check dependencies
+# <==============================================================================>
+check_packages "gamemoderun:gamemode" "mangohud" "xset:xorg-xset" "systemd-inhibit:systemd"
+# <==============================================================================>
+#  Abort if script is run as root
+# <==============================================================================>
+if [[ "$EUID" -eq 0 ]]; then
+    output "This script must not be run as root. Aborting." RED
+    _exit 1
+fi
+# <==============================================================================>
+#  Checks if arguments were passed and if the first one starts with 'G_'
+# <==============================================================================>
+if [[ $# -gt 0 && $1 == G_* ]]; then
+    # Get first arg without 'G_'
+    game="${1#G_}"
+    # Consume first arg
+    shift
+fi
+# <==============================================================================>
+#  Get extra arguments, service control or anything else based on game
+# <==============================================================================>
+if [[ -f "$CONFPATH" && -n "$game" ]]; then
+    if grep -q "<#> ${game}" "$CONFPATH"; then
+        eval "$(sed -n '/^<#> '"${game}"'/,/^<#>/{//!p}' "$CONFPATH")"
+    fi
+fi
+# <==============================================================================>
+#  Get game run command properly
+# <==============================================================================>
+cmd=()
+# Loop through core args and add them
+for arg in "$@"; do
+    cmd+=("$arg")
+done
+# Loop through extra args and add them
+for arg in "${extra[@]}"; do
+    cmd+=("$arg")
+done
+# <==============================================================================>
+#  Create audit file directory if needed
+# <==============================================================================>
+mkdir -p "$(dirname "$AUDITPATH")"
+# <==============================================================================>
+#  Function to restore state
+# <==============================================================================>
+restore() {
+    # <==============================================================================>
+    #  Notify of halt
+    # <==============================================================================>
+    notify "Game Launcher" "input-gaming" "Stopping ${game}..." "Reenabling services, compositor and sleep/idle modes"
+    # <==============================================================================>
+    #  Log game stop
+    # <==============================================================================>
+    echo "[$(date '+%Y-%m-%d %H:%M:%S')] <${game}>: HALTED" >> "$AUDITPATH"
+    # <==============================================================================>
+    #  Reenable power management
+    # <==============================================================================>
+    xset s on +dpms s blank
+    # <==============================================================================>
+    #  Reenable compositor
+    # <==============================================================================>
+    if [[ ${STATE[picom]} == 1 ]]; then
+        picom &
+    fi
+    # <==============================================================================>
+    #  Reenable services
+    # <==============================================================================>
+    for svc in "${SERVICES[@]}"; do
+        if [[ ${STATE[$svc]} == 1 ]]; then
+            systemctl --user start --no-block $svc || true
+        fi
+    done
+}
+# <==============================================================================>
+#  Trap signals to ensure restore runs
+# <==============================================================================>
+trap restore EXIT INT TERM
+# <==============================================================================>
+#  Notify of launch
+# <==============================================================================>
+notify "Game Launcher" "input-gaming" "Launching ${game}..." "Disabling services, compositor and sleep/idle modes"
+# <==============================================================================>
+#  Set correct environment variables
+# <==============================================================================>
+if [[ -z "$NOVARS" ]]; then
+    export DXVK_ASYNC=1
+    export PROTON_USE_DXVK=1 # Forces use of DXVK
+    export DXVK_FRAME_RATE=60
+    export DXVK_LOG_LEVEL="warn"
+    export DXVK_CONFIG_FILE="/etc/dxvk.conf"
+fi
+# <==============================================================================>
+#  Disable power management
+# <==============================================================================>
+xset s off -dpms s noblank
+# <==============================================================================>
+#  Disable compositor
+# <==============================================================================>
+if pgrep -x picom > /dev/null; then
+    pkill picom
+    STATE[picom]=1
+fi
+# <==============================================================================>
+#  Disable services
+# <==============================================================================>
+for svc in "${SERVICES[@]}"; do
+    if [[ "${SKIP[$svc]}" != 1 ]] && systemctl --quiet --user is-active $svc; then
+        systemctl --user stop $svc || true
+        STATE[$svc]=1
+    fi
+done
+# <==============================================================================>
+#  Log game run
+# <==============================================================================>
+echo "[$(date '+%Y-%m-%d %H:%M:%S')] <${game}>: STARTED" >> "$AUDITPATH"
+# <==============================================================================>
+#  Run game
+# <==============================================================================>
+systemd-inhibit \
+--mode=block \
+--who="Game Process" \
+--why="Gaming Session" \
+--what=idle:sleep \
+gamemoderun mangohud "${cmd[@]}" # --what=shutdown -> Not interested
+# <==============================================================================>

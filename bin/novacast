@@ -1,0 +1,1549 @@
+#!/bin/bash
+# <=======================================================================>
+
+#   ███╗   ██╗ ██████╗ ██╗   ██╗ █████╗  ██████╗ █████╗ ███████╗████████╗
+#   ████╗  ██║██╔═══██╗██║   ██║██╔══██╗██╔════╝██╔══██╗██╔════╝╚══██╔══╝
+#   ██╔██╗ ██║██║   ██║██║   ██║███████║██║     ███████║███████╗   ██║
+#   ██║╚██╗██║██║   ██║╚██╗ ██╔╝██╔══██║██║     ██╔══██║╚════██║   ██║
+#   ██║ ╚████║╚██████╔╝ ╚████╔╝ ██║  ██║╚██████╗██║  ██║███████║   ██║
+#   ╚═╝  ╚═══╝ ╚═════╝   ╚═══╝  ╚═╝  ╚═╝ ╚═════╝╚═╝  ╚═╝╚══════╝   ╚═╝
+
+# <=======================================================================>
+#                           @Author: TheWisker
+# <=======================================================================>
+#           Remote Code Execution & Data Transfer Orquestrator
+# <=======================================================================>
+#  [Imports] Input/Output & Utils:
+# <=======================================================================>
+source "$(dirname "${BASH_SOURCE[0]}")/../lib/inout"
+source "$(dirname "${BASH_SOURCE[0]}")/../lib/utils"
+# <=======================================================================>
+#  [Variables] Title, Localhost, Paths, State & Constants:
+# <=======================================================================>
+TITLE="
+███╗   ██╗ ██████╗ ██╗   ██╗ █████╗  ██████╗ █████╗ ███████╗████████╗
+████╗  ██║██╔═══██╗██║   ██║██╔══██╗██╔════╝██╔══██╗██╔════╝╚══██╔══╝
+██╔██╗ ██║██║   ██║██║   ██║███████║██║     ███████║███████╗   ██║
+██║╚██╗██║██║   ██║╚██╗ ██╔╝██╔══██║██║     ██╔══██║╚════██║   ██║
+██║ ╚████║╚██████╔╝ ╚████╔╝ ██║  ██║╚██████╗██║  ██║███████║   ██║
+╚═╝  ╚═══╝ ╚═════╝   ╚═══╝  ╚═╝  ╚═╝ ╚═════╝╚═╝  ╚═╝╚══════╝   ╚═╝"
+# <=======================================================================>
+export LOCALHOST="$(hostname)"
+# <=======================================================================>
+export BASE_DIR="${HOME}/.novacast"; BASE_DIR="${NOVACAST_DIR:-$BASE_DIR}"
+export LOCAL_DIR="${BASE_DIR}/${LOCALHOST}"
+# <=======================================================================>
+export INBOX_DIR="${LOCAL_DIR}/inbox"
+export DONE_DIR="${LOCAL_DIR}/done"
+export ARCHIVED_DIR="${LOCAL_DIR}/archived"
+export TRASHCAN_DIR="${LOCAL_DIR}/trash"
+export LOGS_DIR="${LOCAL_DIR}/logs"
+export ID_FILE="${LOCAL_DIR}/.syncid"
+export ERR_FILE="${LOGS_DIR}/errors"
+export LAST_FILE="${LOGS_DIR}/last"
+# <=======================================================================>
+CONFIG_DIR="${HOME}/.config/novacast"
+WL_FILE="${CONFIG_DIR}/whitelist"
+BL_FILE="${CONFIG_DIR}/blacklist"
+GPG_DIR="${CONFIG_DIR}/gnupg"
+# <=======================================================================>
+export SEND_DIR="${HOME}/Downloads/Novacast"
+# <=======================================================================>
+LOCK_FILE="/run/user/${UID}/novacast.lock"
+DLOCK_FILE="/run/user/${UID}/novacast-daemon.lock"
+# <=======================================================================>
+declare -a TARGET_HOSTS=()
+# <=======================================================================>
+export FLAG_TTL=''
+export FLAG_PATH="$PWD"
+export FLAG_EXEC='false'
+export FLAG_DETACH='false'
+export FLAG_PRIORITY='false'
+export FLAG_RICOCHET='false'
+export FLAG_OVERWRITE='false'
+export FLAG_RICOCHET_ID="${NOVACAST_RICOCHET_ID:-}"
+# <=======================================================================>
+BANNER_LSIDE='<<'
+BANNER_CENTER='='
+BANNER_RSIDE='>>'
+# <=======================================================================>
+ST_CONFIG="${STCONFDIR:-${HOME}/.local/state/syncthing}/config.xml"
+ST_APIKEY="${STGUIAPIKEY:-$(sed -n 's/.*<apikey>\(.*\)<\/apikey>.*/\1/p' "$ST_CONFIG" 2>/dev/null | head -n 1)}"
+ST_ADDRESS="${STGUIADDRESS:-$(sed -n '/<gui/,/<\/gui>/ s/.*<address>\(.*\)<\/address>.*/\1/p' "$ST_CONFIG" 2>/dev/null | head -n 1)}"
+# <=======================================================================>
+#  [Functional] Novacast:
+# <=======================================================================>
+#  Print the title with its centered subtitle
+# <=======================================================================>
+title() {
+    output "$TITLE" PURPLE
+    output "$(center_text "Remote Code Execution & Data Transfer Orquestrator" "$(get_max_length "$TITLE")")" BLUE
+}
+# <=======================================================================>
+#  Initialize localhost novacast dirs and config files
+# <=======================================================================>
+init_topology() {
+    # Create directories
+    mkdir -p "$BASE_DIR" "$LOCAL_DIR"
+    mkdir -p "$INBOX_DIR" "$DONE_DIR" "$ARCHIVED_DIR" "$TRASHCAN_DIR" "$LOGS_DIR"
+    mkdir -p "$GPG_DIR"; chmod 700 "$GPG_DIR"
+    # Crate whitelist and blacklist files if they dont exist
+    touch "$WL_FILE" "$BL_FILE"
+    # Store current Syncthing device id for discovery
+    [[ "$(<"$ID_FILE")" != "$(syncthing device-id 2>/dev/null)" ]] && syncthing device-id 2>/dev/null > "$ID_FILE"
+    return 0
+}
+# <=======================================================================>
+#  Initialize and force certain novacast dir syncthing configuration
+# <=======================================================================>
+init_syncthing() {
+    is_syncthing_running || return 0;
+    # Get folder id
+    local folder_id="$(get_folder_id)"
+    # Force synchronization order to smalles first
+    syncthing cli config folders "$folder_id" order set smallestFirst
+    # Force filesystem watcher as to get changes immediately
+    syncthing cli config folders "$folder_id" fswatcher-enabled set true
+    # Force filesystem watcher delays to 1 second to get realtime changes
+    syncthing cli config folders "$folder_id" fswatcher-delays set 1
+    # Force folder type to send and receive to sync both ways
+    syncthing cli config folders "$folder_id" type set sendreceive
+    # Force folder to not ignore permissions when syncing
+    syncthing cli config folders "$folder_id" ignore-perms set false
+    # Force trash can versioning to ensure we dont lose data when deleting
+    syncthing cli config folders "$folder_id" versioning type set trashcan
+    syncthing cli config folders "$folder_id" versioning params set cleanoutDays 30
+    # Force to not ignore deletions as to ensure same state across hosts
+    syncthing cli config folders "$folder_id" ignore-delete set false
+    # Force filename auto-normalization to ensure same hashes
+    syncthing cli config folders "$folder_id" auto-normalize set true
+    # Force fsync as to ensure data is saved to disk early
+    syncthing cli config folders "$folder_id" disable-fsync set false
+    # Force to not sync ownerships to avoid conflicts
+    syncthing cli config folders "$folder_id" sync-ownership set false
+    syncthing cli config folders "$folder_id" send-ownership set false
+    return 0
+}
+# <=======================================================================>
+#  Execute the retention policy for the done, archived and trashcan dirs
+# <=======================================================================>
+exec_retention() {
+    # Enforce strict 90-day maximum retention on done and archived stores
+    local deleted_da=$(find "$DONE_DIR" "$ARCHIVED_DIR" -type f -mtime +90 -delete -print 2>/dev/null | wc -l)
+    # Enforce strict 7-day maximum retention on trashcan dir
+    local deleted_tr=$(find "$TRASHCAN_DIR" -type f -mtime +7 -delete -print 2>/dev/null | wc -l)
+    # Write log entry of retention execution
+    (( deleted_da > 0 )) && write_log 'Retention<done/archived>' "$LOCALHOST" "$LOCALHOST" "Cleaned ${deleted_da} done/archived items" 'RETENTION'
+    (( deleted_tr > 0 )) && write_log 'Retention<trashcan>' "$LOCALHOST" "$LOCALHOST" "Cleaned ${deleted_tr} trashed items" 'RETENTION'
+    return 0
+}
+# <=======================================================================>
+#  Acquire exclusive instance lock for daemon or batch loops
+# <=======================================================================>
+lock() {
+    local type="$1"
+    # Switch on lock type
+    case "$type" in
+        batch) exec 9> "$LOCK_FILE";; # Lock for novacast batch mode
+        daemon) exec 9> "$DLOCK_FILE";; # Lock for novacast daemon mode
+    esac
+    # Check if we can acquire lock on the file
+    if ! flock -n 9; then
+        output "Novacast is already running in ${type} mode." RED
+        output 'Duplicate instances of this mode are not allowed. Aborting...' RED
+        _exit 1
+    fi
+}
+# <=======================================================================>
+#  Check if instance lock for daemon or batch loops has been acquired
+# <=======================================================================>
+is_locked() {
+    local type="$1" lockfile
+    # Switch on lock type
+    case "$type" in
+        batch) lockfile="$LOCK_FILE";;
+        daemon) lockfile="$DLOCK_FILE";;
+        *) return 1;;
+    esac
+    # If file doesnt exist its unlocked
+    [[ -f "$lockfile" ]] || return 1
+    # Attempt to acquire lock, failure means its locked
+    ! flock -n "$lockfile" true 2>/dev/null
+}
+# <=======================================================================>
+#  Check if novacast folder is being managed by Syncthing
+# <=======================================================================>
+is_folder_managed() {
+    [ -d "${BASE_DIR}/.stfolder" ]
+}
+# <=======================================================================>
+#  Check if Syncthing is running for the current user
+# <=======================================================================>
+is_syncthing_running() {
+    pgrep -u "$UID" -x syncthing &>/dev/null || systemctl --user is-active --quiet syncthing 2>/dev/null
+}
+# <=======================================================================>
+#  Check if Syncthing is running and display a message if not
+# <=======================================================================>
+is_syncthing_running_or_message() {
+    is_syncthing_running || {
+        output 'Syncthing is not currently running on this host.' YELLOW !
+        output 'Network data and remote hosts information cannot be accessed.' RED
+        return 1;
+    }; return 0
+}
+# <=======================================================================>
+#  Get the identifier of the novacast folder
+# <=======================================================================>
+get_folder_id() {
+    is_folder_managed || return 1
+    cat "${BASE_DIR}/.stfolder/syncthing-folder-"*.txt | sed -n 's/^folderID: //p'
+}
+# <=======================================================================>
+#  Get the identifier of the device of a host
+# <=======================================================================>
+get_device_id() {
+    local host="$1"
+    local id_file="${BASE_DIR}/${host}/$(basename "$ID_FILE")"
+    cat "$id_file"
+}
+# <=======================================================================>
+#  Get the short identifier of the device of a host
+# <=======================================================================>
+get_short_device_id() {
+    local host="$1"
+    local id="$(get_device_id "$host")"
+    echo "${id:0:7}"
+}
+# <=======================================================================>
+#  Check if novacast folder is paused or not
+# <=======================================================================>
+is_folder_paused() {
+    local folder_id="$(get_folder_id)"
+    local state="$(syncthing cli config folders "$folder_id" paused get)"
+    [[ "$state" == 'true' ]] && return 0 || return 1
+}
+# <=======================================================================>
+#  Get list of device identifiers of hosts sharing novacast folder
+# <=======================================================================>
+get_folder_devices() {
+    local folder_id="$(get_folder_id)"
+    syncthing cli config folders "$folder_id" devices list
+}
+# <=======================================================================>
+#  Discover all known hosts excluding localhost
+# <=======================================================================>
+get_known_hosts() {
+    local hosts=()
+    # Check base dir exists
+    if [ -d "$BASE_DIR" ]; then
+        # Loop through host dirs
+        for dir in "${BASE_DIR}/"*; do
+            # Skip non-dir entries
+            [ -d "$dir" ] || continue
+            # Get name of host from dir name
+            local host="$(basename "$dir")"
+            # Skip local host and hidden dirs
+            [[ "$host" == "$LOCALHOST" || "$host" == .* ]] && continue
+            # Append to hosts array
+            hosts+=("$host")
+        done
+    fi
+    echo "${hosts[@]}"
+}
+# <=======================================================================>
+#  Get a command in a pretty format
+# <=======================================================================>
+pretty_cmd() {
+    # Get arg with new lines substituted by semicolons
+    local cmd="${1//$'\n'/'; '}" re
+    # Check if cmd string has ricochet id and elipsize it for aesthetic purposes
+    [[ $cmd =~ (NOVACAST_RICOCHET_ID=[0-9a-f]{8})[0-9a-f]+ ]] && cmd="${cmd/${BASH_REMATCH[0]}/${BASH_REMATCH[1]}...}"
+    # Check if cmd string has encoded base64 and elipsize it for aesthetic purposes
+    re="(echo -n '[A-Za-z0-9+/=]{8})([A-Za-z0-9+/=]+)('[[:space:]]*\|[[:space:]]*base64 -d)"
+    [[ $cmd =~ $re ]] && cmd="${cmd/${BASH_REMATCH[0]}/${BASH_REMATCH[1]}...{${#BASH_REMATCH[2]}\}${BASH_REMATCH[3]}}"
+    # Return pretty cmd without escape secuences
+    printf '%s\n' "$cmd" | sed 's/\033\[[0-9;]*[a-zA-Z]//g'
+}
+# <=======================================================================>
+#  Write log entry to respective per-host log to prevent sync collision
+# <=======================================================================>
+write_log() {
+    local log_file
+    local action="$1"
+    local origin="$2" target="$3"
+    local cmd="$4" id="$5"
+    # Sanitize command string
+    cmd="${cmd//$'\n'/ \\\\n }"
+    cmd="${cmd//$'\r'/}"
+    # Remove escape sequences from string
+    cmd="$(printf '%s\n' "$cmd" | sed 's/\033\[[0-9;]*[a-zA-Z]//g')"
+    # Get log directory to write to
+    local log_dir="${BASE_DIR}/${target}/logs"
+    # Get log file to write to
+    [[ "$target" != "$LOCALHOST" ]] && log_file="${log_dir}/${LOCALHOST}.log" || log_file="${log_dir}/self.log"
+    # Local color definitions
+    local cp="${COLORS[PURPLE]}" cc="${COLORS[CYAN]}" cb="${COLORS[BLUE]}"
+    local cy="${COLORS[YELLOW]}" cg="${COLORS[GREEN]}" cr="${COLORS[RED]}"
+    local coff="${COLORS[OFF]}"
+    # Log entry timestap
+    local ts="$(date '+%Y-%m-%d %H:%M:%S.%3N')"
+    # Log entry modifiers
+    local arrow='->' ttl_mod='' ricochet_mod='' priority_mod=''
+    # Set TTL modifier if TTL is defined
+    [[ -n "$FLAG_TTL" ]] && ttl_mod=" |${cg}${FLAG_TTL}${coff}|"
+    # Set ricochet modifier if action
+    [[ -n "$FLAG_RICOCHET_ID" ]] && { ricochet_mod=" @${cy}${FLAG_RICOCHET_ID}${coff}"; arrow='<='; } || { [[ "$action" == *'ricochet'* || "$RICOCHET" == 'true' ]] && arrow='=>'; }
+    # Set prority modifier if priority is true
+    [[ "$FLAG_PRIORITY" == 'true' ]] && priority_mod=" <${cr}*${coff}>"
+    # Swap origin and target if its ricochet response
+    local src="$origin" dst="$target"
+    [[ -n "$FLAG_RICOCHET_ID" ]] && { src="$target"; dst="$origin"; }
+    # Local log entry segments definition
+    local t_timestamp="[${cp}${ts}${coff}]${ttl_mod}"
+    local t_origin="<${cc}${src}${coff}>"
+    local t_target="<${cc}${dst}${coff}>"
+    local t_action="${cb}${action}${coff}"
+    local t_path="(${cy}${FLAG_PATH}${coff})"
+    local t_cmd="${cg}${cmd}${coff}"
+    local t_id="{${cp}${id}${coff}}${ricochet_mod}${priority_mod}"
+    # Log line assembly
+    local log_line
+    printf -v log_line '%s %s %s %s %s %s %s %s' "$t_timestamp" "$t_origin" "$arrow" "$t_target" "$t_action" "$t_path" "$t_cmd" "$t_id"
+    # Ensure log dir exists
+    mkdir -p "$log_dir"
+    # Append line to log file
+    echo -e "$log_line" >> "$log_file"
+}
+# <=======================================================================>
+#  Atomic rename capture of inbox item (Rename-Lock pattern)
+# <=======================================================================>
+acquire_item() {
+    local file="$1"
+    local lock_file="${file}.lock"
+    # Check if file is a valid inbox item to acquire
+    [[ "$file" != *.cmd ]] && [[ "$file" != *.tzst ]] && return 1
+    # Check if file is in our novacast inbox (sanity check)
+    [[ "$(readlink -f "$file")" == "$(readlink -f "$INBOX_DIR")/"* ]] || return 1
+    # Rename file to avoid other instances from using it
+    mv -- "$file" "$lock_file" 2>/dev/null || return 1
+    # Set it globally to allow cleanup
+    export LOCKED_FILE="$lock_file"
+    # Return lockfile path
+    echo "$lock_file"
+    return 0
+}
+# <=======================================================================>
+#  Render full-width ANSI banner with centered text
+# <=======================================================================>
+render_banner() {
+    local text="$1" color="$2"
+    # Get numer of columns in current active terminal
+    local cols=$(tput cols 2>/dev/null || echo 80)
+    # Get bar concatenating both sides with the center character extended to fill cols
+    local bar="${BANNER_LSIDE}$(printf "%-$(( $cols - 4 ))s" '' | tr ' ' "${BANNER_CENTER}")${BANNER_RSIDE}"
+    # Render the banner
+    output "$bar" "$color" !
+    output "$(center_text "$text" "$cols")" "$color" !
+    output "$bar" "$color"
+}
+# <=======================================================================>
+#  Output a command and its metadata in spaceship style
+# <=======================================================================>
+output_cmd () {
+    local cmd="$(pretty_cmd "$1")" path="$2"
+    # Print shell style command details
+    output "╭─$(whoami)" PURPLE ! !; output '@' OFF ! !; output "$(hostname)" BLUE ! !; output ' in ' OFF ! !; output "$path" YELLOW !;
+    output "╰─λ " PURPLE ! !; output "${cmd//$'\n'/'; '}" WHITE !;
+}
+# <=======================================================================>
+#  Output a summary of a file's metadata (Type, Size, Length)
+# <=======================================================================>
+file_summary() {
+    local file="$1"
+    # Output some metadata about the file
+    output "File '$(basename "$file")':" YELLOW !
+    output "  Type:" BLUE ! !; output " $(file -b "$file")" CYAN !
+    output "  Size:" BLUE ! !; output " $(numfmt --to=iec --suffix=B "$(wc -c < "$file")" 2>/dev/null)" CYAN !
+    [[ "$(file -b --mime-encoding "$file")" != 'binary' ]] && { output "  Length:" BLUE ! !; output " $(wc -c < "$file")c | $(wc -l < "$file")l" CYAN !; }
+    output "" OFF !
+}
+# <=======================================================================>
+#  Verify GPG signature and assert strictly Ultimate trust level
+# <=======================================================================>
+verify_gpg() {
+    local file="$1" ext="$2"
+    local status_file="$(mktemp)"
+    # Evaluate using the isolated keyring
+    start_spinner "Validating signature" >&2
+    gpg --homedir "$GPG_DIR" --batch --yes --quiet --status-file "$status_file" --verify "$file" >/dev/null 2>>"$ERR_FILE"
+    local sc=$?
+    stop_spinner >&2
+    # Grep signature validity and ultimate trust
+    local valid_sig=$(grep -c '^\[GNUPG:\] VALIDSIG' "$status_file" || echo 0)
+    local ultimate_trust=$(grep -c '^\[GNUPG:\] TRUST_ULTIMATE' "$status_file" || echo 0)
+    # Delete status file
+    rm -f "$status_file"
+    # Check if item is zstd tarball
+    if [[ "$ext" == 'tzst' ]]; then
+        # Unpack GPG binary into zstd tarball
+        start_spinner "Stripping signature from zstd tarball" >&2
+        gpg --homedir "$GPG_DIR" --batch --yes --quiet --output "${file}.tmp" --decrypt "$file" 2>>"$ERR_FILE" || { stop_spinner >&2; rm -f "${file}.tmp" 2>/dev/null; return 0; }
+        stop_spinner >&2
+        # Move to final destination
+        mv "${file}.tmp" "$file"
+    fi
+    # Check if GPG command succeded and signature was valid and ultimate trust
+    [[ $sc -eq 0 && $valid_sig -gt 0 && $ultimate_trust -gt 0 ]] || return 1
+    return 0
+}
+# <=======================================================================>
+#  Source metadata from item file
+# <=======================================================================>
+source_metadata() {
+    local file="$1" ext="$2" metadata
+    # Set default values before overwriting with metadata contents
+    export TASK_ID='' TIMESTAMP='' TTL='' ORIGIN='' CMD='' CPATH='' PRIORITY='false' RICOCHET='false' RICOCHET_ID=''
+    # Switch on extension type
+    case "$ext" in
+        cmd)
+            # Extract signed file contents
+            metadata="$(sed '/^-----BEGIN PGP SIGNED MESSAGE-----/,/^$/d; /^-----BEGIN PGP SIGNATURE-----/,$d' "$file" | head -n 30)" 2>/dev/null || return 1
+            ;;
+        tzst)
+            # Extract metadata from zstd tarball
+            metadata="$(tar -I zstd -xOf "$file" metadata.sig 2>/dev/null | \
+                        sed '/^-----BEGIN PGP SIGNED MESSAGE-----/,/^$/d; /^-----BEGIN PGP SIGNATURE-----/,$d' | \
+                        head -n 30)" 2>/dev/null || return 1
+        ;;
+        *) return 1;;
+    esac
+    # Source metadata
+    source <(printf '%s\n' "$metadata") || return 1
+    # Ensure core variables exist
+    [ -z "$TASK_ID" ] && return 1
+    [ -z "$TIMESTAMP" ] && return 1
+    [ -z "$ORIGIN" ] && return 1
+    [ -z "$CMD" ] && return 1
+    [ -z "$CPATH" ] && return 1
+    return 0
+}
+# <=======================================================================>
+#  Check if command matches any pattern in file
+# <=======================================================================>
+check_match() {
+    local file="$1" cmd="$2"
+    # Check if file exists
+    [ -f "$file" ] || return 1
+    # Loop through file lines ignoring blank lines and comments
+    while read -r expr; do
+        # Check for match
+        [[ "$cmd" =~ $expr ]] && { echo "$expr"; return 0; };
+    done < <(grep -E -v '^[[:space:]]*(#|$)' "$file")
+    return 1
+}
+# <=======================================================================>
+#  Ask the user for confirmation N times with default option
+# <=======================================================================>
+ask_confirmation() {
+    local n="$1" default="${2^^}"
+    local opt opts
+    # Set default option
+    case "$default" in
+        NO) opts='[y/N]';;
+        YES) opts='[Y/n]';;
+        *) return 1;;
+    esac
+    # Loop n times
+    while (( n-- > 0 )); do
+        # Ask the user
+        input opt "Execute command? ${opts}: " CYAN !
+        # Explicit NO ends the loop
+        [[ "${opt,,}" == "n" ]] && return 1
+        # Explicit YES continues the loop
+        [[ "${opt,,}" == "y" ]] && continue
+        # Check if default option is NO
+        [[ "$default" == 'NO' ]] && return 1
+    done
+    return 0
+}
+# <=======================================================================>
+#  Strip cmd item from signature and tzst also of its data
+# <=======================================================================>
+strip() {
+    local lock_file="$1" ext="$2"
+    local tmp_file="${lock_file}.tmp"
+    # Switch on extension
+    case "$ext" in
+        cmd)
+            sed '/^-----BEGIN PGP SIGNED MESSAGE-----/,/^$/d; /^-----BEGIN PGP SIGNATURE-----/,$d' "$lock_file" > "$tmp_file"
+            ;;
+        tzst)
+            # Extract metadata and strip it of its signature
+            tar -xOf "$lock_file" metadata.sig 2>/dev/null | \
+            sed '/^-----BEGIN PGP SIGNED MESSAGE-----/,/^$/d; /^-----BEGIN PGP SIGNATURE-----/,$d' > "$tmp_file" || return 1
+            # Append tree structure of the data
+            echo "TREE=\"$(tar -tf "$lock_file" | tree --fromfile)\"" >> "$tmp_file"
+            # Send whole tzst to trashcan for delayed deletion
+            mv "$lock_file" "${TRASHCAN_DIR}/$(basename "$lock_file" .lock)"
+            ;;
+        *) return 1;;
+    esac
+    # Overwrite file
+    mv "$tmp_file" "$lock_file" || return 1
+    return 0
+}
+# <=======================================================================>
+#  Execute item and archive it afterwards
+# <=======================================================================>
+execute_item() {
+    # Switch to alternate buffer
+    tput smcup; clear; output "$(center_text_block "$TITLE" "$(tput cols)")" PURPLE
+    # Get lock file, current index, and total number
+    local lock_file="$1" idx="${2:-0}" total="${3:-1}" final_dir="$DONE_DIR" aborted=0 motive
+    # Get the original file name (without .lock)
+    local file="$(basename "$lock_file" .lock)"
+    # Extract the file extension (without .lock)
+    local ext="${file##*.}"
+    # Check GPG signature validity
+    local is_valid="$(verify_gpg "$lock_file" "$ext" && echo 'true' || echo 'false')"
+    # Extract metadata variables
+    source_metadata "$lock_file" "$ext" || return 1
+    # Initialize fallback execution directory
+    local fbck_execd="/run/user/${UID}/novacast_${TASK_ID}"
+    # Local color definitions
+    local cp="${COLORS[PURPLE]}" cc="${COLORS[CYAN]}" cb="${COLORS[BLUE]}"
+    local cy="${COLORS[YELLOW]}" cw="${COLORS[WHITE]}"
+    # Get banner template
+    local template="<${cc}${ORIGIN}${cy}> -> {${cp}${TASK_ID:0:8}${cy}} << ${cw}%s${cy} >> (${cc}$(get_relative_time "$TIMESTAMP")${cy}) [${cb}${idx}${cy}/${cb}${total}${cy}]"
+    # Check if invalid signature
+    if [[ "$is_valid" != "true" ]]; then
+        # Output invalid banner
+        render_banner "$(printf "$template" 'Dropped (Sig)')" WHITE
+        # Write rejection to log
+        write_log 'Reject<Sig>' "$ORIGIN" "$LOCALHOST" "$CMD" "$TASK_ID"
+        motive='Sig'; final_dir="$ARCHIVED_DIR"
+        # Output command with some of its metadata
+        output_cmd "$CMD" "$CPATH"; output "" OFF !
+    else
+        # Maximum time for the timestamp
+        local max_time=$(( TIMESTAMP + TTL ))
+        # Check if past TTL
+        if [[ -n "$TTL" && $(($(date +%s) > max_time)) -eq 1 ]]; then
+            # Output invalid banner
+            render_banner "$(printf "$template" 'Dropped (TTL)')" WHITE
+            # Write rejection to log
+            write_log 'Reject<TTL>' "$ORIGIN" "$LOCALHOST" "$CMD" "$TASK_ID"
+            motive='TTL'; final_dir="$ARCHIVED_DIR"
+            # Output command with some of its metadata
+            output_cmd "$CMD" "$CPATH"; output "" OFF !
+        else
+            # Declare ask for confirmation args
+            local ac_args=(3 NO) # Assume worst
+            # Check if command matches blacklist entry
+            if check_match "$BL_FILE" "$CMD" >/dev/null; then
+                # Output blacklist banner
+                render_banner "$(printf "$template" 'Executing (Bk)')" RED
+                # Write match to log
+                write_log 'Matched<Bk>' "$ORIGIN" "$LOCALHOST" "$CMD" "$TASK_ID"
+                # Override ask for confirmation args
+                ac_args=(3 NO)
+            # Check if command matches whitelist entry
+            elif check_match "$WL_FILE" "$CMD" >/dev/null; then
+                # Output whitelist banner
+                render_banner "$(printf "$template" 'Executing (Wh)')" GREEN
+                # Write match to log
+                write_log 'Matched<Wh>' "$ORIGIN" "$LOCALHOST" "$CMD" "$TASK_ID"
+                # Override ask for confirmation args
+                ac_args=(0 YES)
+            else
+                # Output no match banner
+                render_banner "$(printf "$template" 'Executing')" YELLOW
+                # Override ask for confirmation args
+                ac_args=(1 YES)
+            fi
+            # Check if execution path exist, otherwise execute in safe path
+            [ -d "$CPATH" ] || { export CPATH="$fbck_execd"; mkdir -p "$CPATH"; }
+            # Output command with some of its metadata
+            output_cmd "$CMD" "$CPATH"; output "" OFF !
+            # Check if we dont need confirmation, as to wait instead
+            [[ ${ac_args[0]} -eq 0 ]] && { countdown 5 'Continuing' || { aborted=1; output 'ESC or Ctrl+C pressed. Aborting...' YELLOW; }; } # Wait 5 seconds
+            # Ask user for execution confirmation
+            if [ $aborted -eq 1 ] || ! ask_confirmation "${ac_args[@]}"; then
+                output 'Item has been rejected!' GREEN;
+                # Write rejection to log
+                write_log 'Reject<Usr>' "$ORIGIN" "$LOCALHOST" "$CMD" "$TASK_ID"
+                motive='Usr'; final_dir="$ARCHIVED_DIR"
+            else
+                # Unpack data if needed, and store dir path into variable so CMD contents can use it
+                [[ "$ext" == 'tzst' ]] && { NOVACAST_CDATA="$(tzst_unpack "$lock_file")/data" || return 1; export NOVACAST_CDATA; }
+                # Write execution start to log
+                write_log 'Executing' "$ORIGIN" "$LOCALHOST" "$CMD" "$TASK_ID"
+                # Output execution start message
+                output 'Executing...' YELLOW
+                # Get number of lines in terminal
+                local tlines=$(tput lines 2>/dev/null || echo 32)
+                # Declare exit code
+                local excode=0
+                # Declare temp script containing commands to execute
+                local script="/run/user/${UID}/novacast_cmd_${TASK_ID}.sh"
+                # Flush commands to script
+                echo "$CMD" > "$script"
+                # Export for PTY
+                export CPATH DISPLAY WAYLAND_DISPLAY XDG_RUNTIME_DIR
+                # Execute in PTY
+                SHELL=/bin/bash script -q -e -f -c 'cd "$CPATH" || exit 1; bash "'"$script"'"; sleep 0.2' /dev/null | tee "$LAST_FILE"
+                # Get exit code
+                excode=$?
+                # Clean script
+                rm -f "$script"
+                # Print newline
+                output '' OFF !
+                # Write execution end to log
+                write_log "Executed<${excode}>" "$ORIGIN" "$LOCALHOST" "$CMD" "$TASK_ID"
+                # Get number of lines of output of last command
+                local clines=$(wc -l < "$LAST_FILE" 2>/dev/null || echo 0)
+                # Check if output was longer than available lines (taking into account banner and title)
+                if (( clines > tlines - 25 )); then
+                    output 'Output exceeded available terminal height.' BLUE !
+                    output 'Opening pager to review...' YELLOW
+                    # Open file in pager as to be able to scroll
+                    less -R -X < "$LAST_FILE" >/dev/tty
+                fi
+                # Remove temporal leftover dirs, if any
+                rm -fr "$fbck_execd" 2>/dev/null
+                rm -fr "$NOVACAST_CDATA" 2>/dev/null
+                # Output executed banner
+                local sc='BLUE'; [[ $excode -ne 0 ]] && sc='RED'; output "" OFF !
+                render_banner "$(printf '<< %s >>' "Executed (${excode})")" "$sc"
+            fi
+        fi
+    fi
+    # Strip signature from cmd item and also data from tzst item
+    strip "$lock_file" "$ext"
+    # Archive item file
+    mv "$lock_file" "${final_dir}/$(basename "$file")"
+    # Append rejection motive if any
+    [ -n "$motive" ] && echo "MOTIVE='$motive'" >> "${final_dir}/$(basename "$file")"
+    # Check if its a ricochet response command
+    [[ "$RICOCHET" == 'true' && -z "$RICOCHET_ID" ]] && { output 'Ricochet complete.' PURPLE; countdown 10 'Exiting'; } || pause
+    # Switch to main buffer
+    tput rmcup
+    # Return with exit code
+    return ${excode:-0}
+}
+# <=======================================================================>
+#  Output signed metadata for a command
+# <=======================================================================>
+cmd_metadata() {
+    local cmd="$1" id="$2" ts="$3"
+    # Get metadata
+    local metadata="$(cat <<- EOF
+		TASK_ID='${id}'
+		TIMESTAMP='${ts}'
+		TTL='${FLAG_TTL}'
+		ORIGIN='${LOCALHOST}'
+		CMD='${cmd//\'/\'\\\'\'}'
+		CPATH='${FLAG_PATH:-$HOME}'
+		PRIORITY='${FLAG_PRIORITY}'
+		RICOCHET='${FLAG_RICOCHET}'
+		RICOCHET_ID='${FLAG_RICOCHET_ID}'
+		EOF
+    )"
+    # Sign structure with out GPG keyring
+    gpg --homedir "$GPG_DIR" --batch --yes --quiet --clearsign 2>>"$ERR_FILE" <<< "$metadata" || return 1
+    return 0
+}
+# <=======================================================================>
+#  Pack metadata and payload files into signed zstd tarball
+# <=======================================================================>
+tzst_pack() {
+    local tmp_file="$1"; shift
+    local files=("$@")
+    # Create temporary staging environment
+    local tmp_dir="$(mktemp -d)"
+    # Define data staging directory
+    local data_dir="${tmp_dir}/data"
+    mkdir -p "$data_dir"
+    # Define final archive file
+    local archive="${tmp_dir}/packed.tzst"
+    # Stage metadata
+    mv "$tmp_file" "${tmp_dir}/metadata.sig" 2>>"$ERR_FILE" || { rm -fr "$tmp_dir"; return 1; }
+    # Check we have files for payload
+    [ ${#files[@]} -gt 0 ] || { rm -fr "$tmp_dir"; return 1; }
+    # Loop through files
+    for file in "${files[@]}"; do
+        # Stage payload files
+        if [ -d "$file" ]; then
+            start_spinner "Copying directory '$(basename "$file")' into staging folder"
+        else
+            start_spinner "Copying file '$(basename "$file")' into staging folder"
+        fi
+        cp -a "$file" "${data_dir}/" 2>>"$ERR_FILE" || { stop_spinner; rm -fr "$tmp_dir"; return 1; }
+        stop_spinner
+    done
+    # Compress metadata and data into zstd tarball
+    start_spinner "Compressing data into zstd tarball"
+    tar -I zstd -cf "$archive" -C "$tmp_dir" 'metadata.sig' 'data' 2>>"$ERR_FILE" || { stop_spinner; rm -fr "$tmp_dir"; return 1; }
+    stop_spinner
+    # Sign the archive using our GPG keyring
+    start_spinner "Signing zstd tarball"
+    gpg --homedir "$GPG_DIR" --batch --yes --quiet --output "$tmp_file" --sign "$archive" 2>>"$ERR_FILE" || { stop_spinner; rm -fr "$tmp_dir"; return 1; }
+    stop_spinner
+    # Cleanup staging environment
+    rm -fr "$tmp_dir" 2>/dev/null
+    return 0
+}
+# <=======================================================================>
+#  Unpack metadata and payload files from unsigned zstd tarball
+# <=======================================================================>
+tzst_unpack() {
+    local archive="$1";
+    # Create temporary staging environment
+    local tmp_dir="$(mktemp -d)"
+    # Compress metadata and data into zstd tarball
+    start_spinner "Extracting data from zstd tarball" >&2
+    tar -I 'zstd -T0 -12' -xf "$archive" -C "$tmp_dir" 2>>"$ERR_FILE" || { stop_spinner >&2; rm -fr "$tmp_dir"; return 1; }
+    stop_spinner >&2
+    # Output data folder
+    echo "$tmp_dir"
+    return 0
+}
+# <=======================================================================>
+#  Package, clearsign, and atomically emit payloads to bus directories
+# <=======================================================================>
+cast_command() {
+    # Get optional files for tzst type
+    local files=("$@")
+    # Check if named parameters were passed
+    [ -z "$cmd" ] && return 1
+    [ -z "$type" ] && return 1
+    # Define target hosts
+    local targets=()
+    # Set target hosts to specified or, by default, to all known
+    [ ${#TARGET_HOSTS[@]} -eq 0 ] && targets=($(get_known_hosts)) || targets=("${TARGET_HOSTS[@]}")
+    # Check if we have any target to cast to
+    [ ${#targets[@]} -eq 0 ] && { output 'No known hosts. Aborting...' RED; return 1; }
+    # Get timestamp
+    local ts="$(date +%s)"
+    # Get unique task identifier
+    [ -z "$id" ] && local id="$(echo -n "${ts}${cmd}${type}${LOCALHOST}" | sha256sum | awk '{print $1}')"
+    # Get task filename, must be chronologically sortable
+    local filename="${ts}_${id}.${type}"
+    # Output start message
+    output 'Sending commands to target host(s)...' YELLOW
+    # Loop through target hosts
+    for target in "${targets[@]}"; do
+        # Get path to target inbox
+        local inbox="${BASE_DIR}/${target}/$(basename "${INBOX_DIR}")"
+        # Ensure it exists
+        mkdir -p "$inbox"
+        # Define file paths
+        local tmp_file="${inbox}/${filename}.tmp"
+        local cmd_file="${inbox}/${filename}"
+        # Generate command metadata
+        cmd_metadata "$cmd" "$id" "$ts" > "$tmp_file" || { output "Command metadata file failed to generate: ${tmp_file}" RED; return 1; }
+        # Check if command type is tzst
+        [[ "$type" == 'tzst' ]] && { tzst_pack "$tmp_file" "${files[@]}" || return 1; }
+        # Atomic rename of metadata file
+        [ -f "$tmp_file" ] && mv "$tmp_file" "$cmd_file" || return 1
+        # Write a log entry for the cast
+        write_log "Cast<${type}>" "$LOCALHOST" "$target" "$cmd" "$id"
+        # Local color definitions
+        local cp="${COLORS[PURPLE]}" cc="${COLORS[CYAN]}" cb="${COLORS[BLUE]}"
+        local cy="${COLORS[YELLOW]}" cg="${COLORS[GREEN]}" cr="${COLORS[RED]}"
+        local coff="${COLORS[OFF]}"
+        # Output line modifiers
+        local ttl_mod='' priority_mod=''
+        # Set TTL modifier if TTL is defined
+        [[ -n "$FLAG_TTL" ]] && ttl_mod=" |${cr}${FLAG_TTL}${coff}|"
+        # Set prority modifier if priority is true
+        [[ "$FLAG_PRIORITY" == 'true' ]] && priority_mod=" <${cr}*${coff}>"
+        # Output line assembly
+        printf "${cb}Emitted${coff}: %b -> %b %b %b %b\n\n" "<${cc}${LOCALHOST}${coff}>" "<${cc}${target}${coff}>" "(${cy}${FLAG_PATH}${coff})" "${cg}$(pretty_cmd "$cmd")${coff}" "{${cp}${id:0:8}${coff}}${ttl_mod}${priority_mod}"
+    done
+    # Execute locally if respective flag is true
+    if [[ "$FLAG_EXEC" == 'true' ]]; then
+        # Switch to alternate buffer
+        tput smcup; clear
+        # Output executing message
+        output "Executing command locally on ${LOCALHOST}..." PURPLE
+        # Evaluate command locally
+        eval "$cmd"; pause
+        # Switch to main buffer
+        tput rmcup
+    fi
+}
+# <=======================================================================>
+#  Await ricochet response
+# <=======================================================================>
+await_response() {
+    local id="$1" ext="$2" targets
+    # Check detach flag for waiting response
+    if [[ "$FLAG_DETACH" == 'false' ]]; then
+        # Output start message
+        output 'Listening for ricochet response(s)...' YELLOW
+        # Get actual targets
+        [ ${#TARGET_HOSTS[@]} -eq 0 ] && targets=($(get_known_hosts)) || targets=("${TARGET_HOSTS[@]}")
+        # Get counter and total
+        local count=0 total=${#targets[@]} is_match=0
+        start_spinner "Awaiting ${total} response(s)"
+        # Loop indefinitely
+        while true; do
+            # Loop through pending items in inbox
+            for item in "${INBOX_DIR}/"*.${ext}; do
+                is_match=0
+                # Check if its a file
+                [ -f "$item" ] || continue
+                # Switch on extension
+                case "${item##*.}" in
+                    cmd) grep -q "RICOCHET_ID='${id}'" "$item" 2>/dev/null && is_match=1;;
+                    tzst)
+                        gpg --homedir "$GPG_DIR" --batch --yes --quiet --decrypt "$item" 2>/dev/null | \
+                        tar -I zstd -xOf - metadata.sig 2>/dev/null | \
+                        grep -q "RICOCHET_ID='${id}'" && is_match=1
+                        ;;
+                esac
+                # Check if its our response
+                if [ $is_match -eq 1 ]; then
+                    stop_spinner; ((count++))
+                    output "(${count}/${total}) Ricochet response received!" GREEN !
+                    output "Processing it..." YELLOW
+                    sub_cmd "$item" || return 1
+                    # Return if received total responses
+                    [ $count -ge $total ] && { output 'All ricochet responses received!' GREEN; return 0; }
+                    # Start spinner again
+                    start_spinner "Awaiting $((total - count)) response(s)"
+                fi
+            done
+            sleep 1
+        done
+    fi
+    return 0
+}
+# <=======================================================================>
+#  Clean the environment as to avoid closing with corrupted state
+# <=======================================================================>
+cleanup() {
+    local term="$1"
+    # Clean data directory if defined
+    rm -fr "$NOVACAST_CDATA" 2>/dev/null
+    # Cleanup execution stagind directory
+    [ -n "$TASK_ID" ] && rm -fr "/run/user/${UID}/novacast_exec_${TASK_ID}" 2>/dev/null
+    # Only on Ctrl+C
+    if [ -n "$term" ]; then
+        # Unlock current locked item as to avoid losing it
+        if [ -n "$LOCKED_FILE" ] && [ -f "$LOCKED_FILE" ]; then
+            mv "$LOCKED_FILE" "${LOCKED_FILE%.lock}"
+        fi
+        # Exit with message
+        output '' OFF; _exit 1
+    fi
+}
+# <=======================================================================>
+#  [Functional] Novacast Subcommands:
+# <=======================================================================>
+sub_run() {
+    # $* Collapses all args into a single line
+    local cmd="$*"
+    # Check if a command was provided
+    [ -z "$cmd" ] && { output 'Missing required command string.' RED; return 1; }
+    # Cast the command to the selected target hosts
+    local cmd="$cmd" type='cmd'; cast_command
+}
+# <=======================================================================>
+sub_open() {
+    local target="$1" app="${2:-xdg-open}"
+    # Check if a target was provided
+    [ -z "$target" ] && { output 'Missing required file or url string.' RED; return 1; }
+    # Check if target is a file, otherwise its link
+    if [ -f "$target" ]; then
+        # Check if provided file has contents
+        [ -s "$target" ] || { output "Specified file '${target}' is empty." RED; return 1; }
+        # Output some metadata about the file
+        file_summary "$target"
+        # Set overwrite flag
+        local ow_flag=''
+        [[ "$FLAG_OVERWRITE" == 'true' ]] && ow_flag='' || ow_flag='--ignore-existing '
+        # Cast the command to the selected target hosts
+        local cmd="$(cat <<- EOF
+			mkdir -p "\$SEND_DIR"
+			rsync -a ${ow_flag}"\${NOVACAST_CDATA:?}/" "\$SEND_DIR/"
+			nohup ${app} "\${SEND_DIR}/$(basename "$target")" &>/dev/null &
+			EOF
+        )" type='tzst'; cast_command "$target"
+    else
+        # Cast the command to the selected target hosts
+        sub_run "nohup ${app} '${target}' &>/dev/null &"
+    fi
+}
+# <=======================================================================>
+sub_clip() {
+    check_packages 'xclip'
+    # Get localhost clipboard contents
+    local clipboard="$(xclip -selection clipboard -o 2>/dev/null)"
+    # Check if localhost clipboard is empty
+    [ -z "$clipboard" ] && { output 'Clipboard is currently empty.' RED; return 1; }
+    # Output part of clipboard to allow checking if it has what user thinks it does
+    output "Clipboard: ${clipboard:0:16}" YELLOW ! !; [ ${#clipboard} -gt 16 ] && output "...{$(( ${#clipboard} - 16 ))}" YELLOW ! !; output '' OFF;
+    # Cast the command to the selected target hosts
+    sub_run "echo -n '$(echo -n "$clipboard" | base64 -w 0)' | base64 -d | nohup xclip -selection clipboard &>/dev/null"
+}
+# <=======================================================================>
+sub_notify() {
+    local title="$1" body="$2"; shift; shift; local args="$*"
+    # Check if a title was provided
+    [ -z "$title" ] && { output 'Missing required title string.' RED; return 1; }
+    # Cast the command to the selected target hosts
+    sub_run "notify-send${args} -a Novacast '${title}' '${body}'"
+}
+# <=======================================================================>
+sub_send() {
+    # Get paths
+    local paths=("$@")
+    # If target not defined set default
+    local target="${target:-\$SEND_DIR}"
+    # Check if at least one path was provided
+    [ ${#paths[@]} -eq 0 ] && { output 'Missing required path(s) argument(s).' RED; return 1; }
+    # Set overwrite flag
+    local ow_flag=''
+    [[ "$FLAG_OVERWRITE" == 'true' ]] && ow_flag='' || ow_flag='--ignore-existing '
+    # Cast the command to the selected target hosts
+    local cmd="$(cat <<- EOF
+		mkdir -p "${target}"
+		rsync -a ${ow_flag}"\${NOVACAST_CDATA:?}/" "${target}/"
+		EOF
+    )" type='tzst'; cast_command "${paths[@]}"
+}
+# <=======================================================================>
+sub_cp() {
+    # Get destination as last arg and paths as all the rest
+    local dest="${!#}" paths=("$@"); unset 'paths[${#paths[@]}-1]'
+    # Check if at least the destination was provided
+    [ -z "$dest" ] && { output 'Missing required destination argument.' RED; return 1; }
+    # Cast the command to the selected target hosts
+    local target="$dest"; sub_send "${paths[@]}"
+}
+# <=======================================================================>
+sub_mv() {
+    # Get destination as last arg and paths as all the rest
+    local dest="${!#}" paths=("$@"); unset 'paths[${#paths[@]}-1]'
+    # Check if at least the destination was provided
+    [ -z "$dest" ] && { output 'Missing required destination argument.' RED; return 1; }
+    # Cast the command to the selected target hosts
+    local target="$dest"; sub_send "${paths[@]}" || return 1
+    # Delete sent paths
+    rm -fr "${paths[@]}"
+}
+# <=======================================================================>
+sub_echo() {
+    local text="$*"
+    # Check if text was provided
+    [ -z "$text" ] && { output 'Missing required text string.' RED; return 1; }
+    # Cast the command to the selected target hosts
+    sub_run "echo -n '$(base64 -w 0 <<< "$text")' | base64 -d"
+}
+# <=======================================================================>
+sub_cat() {
+    local file="$1"
+    # Check if provided file exists
+    [ -f "$file" ] || { output "Specified file '${file}' not found." RED; return 1; }
+    # Check if provided file has contents
+    [ -s "$file" ] || { output "Specified file '${file}' is empty." RED; return 1; }
+    # Output some metadata about the file
+    file_summary "$file"
+    # Cast the command to the selected target hosts
+    local cmd="cat \"\${NOVACAST_CDATA}/$(basename "$file")\"" type='tzst'; cast_command "$file"
+}
+# <=======================================================================>
+sub_glow() {
+    local target="$1"
+    # Check if a file or text was provided
+    [ -z "$target" ] && { output 'Missing required markdown string or file path.' RED; return 1; }
+    # Check if target is a file, otherwise its text
+    if [ -f "$target" ]; then
+        # Check if provided file has contents
+        [ -s "$target" ] || { output "Specified file '${target}' is empty." RED; return 1; }
+        # Output some metadata about the file
+        file_summary "$target"
+        # Cast the command to the selected target hosts
+        local cmd="glow \"\${NOVACAST_CDATA}/$(basename "$file")\"" type='tzst'; cast_command "$file"
+    else
+        # Cast the command to the selected target hosts
+        sub_run "echo -en '${target}' | glow"
+    fi
+}
+# <=======================================================================>
+sub_exec() {
+    local file="$1"
+    # Check if the file to execute was provided
+    [ -z "$file" ] && { output 'Missing required executable file.' RED; return 1; }
+    # Check if the file to execute exists
+    [ -f "$file" ] || { output 'Executable file does not exist.' RED; return 1; }
+    # Check if the file to execute is empty
+    [ -s "$file" ] || { output 'Executable file is empty.' RED; return 1; }
+    # Cast the command to the selected target hosts
+    local cmd="$(cat <<- EOF
+		staging="/run/user/\${UID}/novacast_\${TASK_ID}"
+		mkdir -p "\${staging}"
+		rsync -a "\${NOVACAST_CDATA:?}/" "\${staging}/"
+        cd "\${staging}"
+		chmod +x '$(basename "$file")'
+		./'$(basename "$file")'
+		EOF
+    )" type='tzst'; cast_command "$file"
+}
+# <=======================================================================>
+sub_ricochet() {
+    local cmd="$*"
+    # Check if a command was provided
+    [ -z "$cmd" ] && { output 'Missing required command string.' RED; return 1; }
+    # Force ricochet flag to true
+    FLAG_RICOCHET='true'
+    # Set default TTL to 1h (3600s)
+    [ -z "$FLAG_TTL" ] && FLAG_TTL='3600'
+    # Get unique task identifier
+    local id="$(echo -n "$(date +%s)${cmd}cmd${LOCALHOST}" | sha256sum | awk '{print $1}')"
+    # Cast the command to the selected target hosts
+    local cmd="NOVACAST_RICOCHET_ID=${id} $(dirname "${BASH_SOURCE[0]}")/novacast -h ${LOCALHOST} echo \"\$(${cmd//\'/\'\\\'\'})\"" type='cmd' id="$id"; cast_command
+    await_response "$id" cmd
+}
+# <=======================================================================>
+sub_screenshot() {
+    # Define command to execute
+    local cmd="$(cat <<- EOF
+		img="\$(mktemp --suffix=.png)"
+		import -window root "\$img"
+		$(dirname "${BASH_SOURCE[0]}")/novacast -h ${LOCALHOST} open "\$img"
+		rm -f "\$img"
+		EOF
+    )"
+    # Force ricochet flag to true
+    FLAG_RICOCHET='true'
+    # Set default TTL to 1h (3600s)
+    [ -z "$FLAG_TTL" ] && FLAG_TTL='3600'
+    # Get unique task identifier
+    local id="$(echo -n "$(date +%s)${cmd}cmd${LOCALHOST}" | sha256sum | awk '{print $1}')"
+    # Cast the command to the selected target hosts
+    local cmd="export NOVACAST_RICOCHET_ID=${id}; ${cmd}" type='cmd' id="$id"; cast_command
+    await_response "$id" tzst
+}
+# <=======================================================================>
+sub_diff() {
+    local larg="$1" rarg="$2" type='tzst' lfile  order
+    # Check if both are remote files
+    [[ "$larg" == r:* && "$rarg" == r:* ]] && { type='cmd'; order='rr'; }
+    # Otherwise check which is remote file
+    [[ "$larg" == r:* && "$rarg" != r:* ]] && { lfile="$rarg"; order='rl'; }
+    [[ "$rarg" == r:* && "$larg" != r:* ]] && { lfile="$larg"; order='lr'; }
+    # Check if no file had remote prefix
+    [ -z "$order" ] && { output "At least one file must have the remote prefix 'r:'." RED; return 1; }
+    # Check if there is a local file
+    if [ -n "$lfile" ]; then
+        # Check local file exists
+        [ -f "$lfile" ] || { output 'Local file does not exist.' RED; return 1; }
+        # Check local file is empty
+        [ -s "$lfile" ] || { output 'Local file is empty.' RED; return 1; }
+    fi
+    # Switch on order
+    case "$order" in
+        rl) rarg="\$NOVACAST_CDATA/$(basename "$rarg")"; larg="${larg#r:}";;
+        lr) larg="\$NOVACAST_CDATA/$(basename "$larg")"; rarg="${rarg#r:}";;
+        rr) larg="${larg#r:}"; rarg="${rarg#r:}";;
+    esac
+    # Define command to execute
+    local cmd="$(cat <<- EOF
+		tmp="\$(mktemp)"
+		delta "$larg" "$rarg" &> "\$tmp"
+		if [ -s "\$tmp" ]; then
+			$(dirname "${BASH_SOURCE[0]}")/novacast -h ${LOCALHOST} cat "\$tmp"
+		else
+			$(dirname "${BASH_SOURCE[0]}")/novacast -h ${LOCALHOST} echo 'Files are identical!'
+		fi
+		rm -f "\$tmp"
+		EOF
+    )"
+    # Force ricochet flag to true
+    FLAG_RICOCHET='true'
+    # Set default TTL to 1h (3600s)
+    [ -z "$FLAG_TTL" ] && FLAG_TTL='3600'
+    # Get unique task identifier
+    local id="$(echo -n "$(date +%s)${cmd}cmd${LOCALHOST}" | sha256sum | awk '{print $1}')"
+    # Cast the command to the selected target hosts
+    local cmd="export NOVACAST_RICOCHET_ID=${id}; ${cmd}" type="$type" id="$id"; cast_command "$lfile"
+    await_response "$id" {cmd,tzst}
+}
+# <=======================================================================>
+sub_ping() {
+    # Force ricochet flag to true
+    FLAG_RICOCHET='true'
+    # Set default TTL to 5m (300s)
+    [ -z "$FLAG_TTL" ] && FLAG_TTL='300'
+    # Local color definitions
+    local cp="${COLORS[PURPLE]}" cc="${COLORS[CYAN]}"
+    local cy="${COLORS[YELLOW]}" cb="${COLORS[BLUE]}"
+    local coff="${COLORS[OFF]}"
+    # Get current starting timestamp
+    local stime="$(date +%s%3N)"
+    # Get unique task identifier
+    local id="$(echo -n "${stime}pingcmd${LOCALHOST}" | sha256sum | awk '{print $1}')"
+    # Cast the command to the selected target hosts
+    local cmd="$(cat <<- EOF
+		export NOVACAST_RICOCHET_ID=${id}
+		$(dirname "${BASH_SOURCE[0]}")/novacast -h ${LOCALHOST} run "echo -e \\"${cb}Ping to <${cc}\$(hostname)${cb}> successful: ${cy}\$(( \$(date +%s%3N) - ${stime} ))ms ⇈  ${cp}\\\$(( \\\$(date +%s%3N) - ${stime} ))ms ⇊ ${coff}\\""
+		EOF
+    )" type='cmd' id="$id"; cast_command
+    await_response "$id" cmd
+}
+# <=======================================================================>
+sub_audio() {
+    local cmd="$*"
+    # Check if a command was provided
+    [ -z "$cmd" ] && { output 'Missing required playerctl command string.' RED; return 1; }
+    # Cast the command to the selected target hosts
+    sub_run "playerctl ${cmd}"
+}
+# <=======================================================================>
+sub_logs() {
+    check_packages 'bat'
+    local hosts=() logfiles=()
+    # Get selected host or only localhost by default
+    [ ${#TARGET_HOSTS[@]} -gt 0 ] && hosts=("${TARGET_HOSTS[@]}") || hosts=("$(get_known_hosts)" "$LOCALHOST")
+    # Loop through selected hosts
+    for host in "${hosts[@]}"; do
+        # Get all logfiles of host if any
+        [ -d "${BASE_DIR}/${host}/logs" ] && logfiles+=("${BASE_DIR}/${host}/logs/"*.log)
+    done
+    # Check if any log files found
+    [ ${#logfiles[@]} -eq 0 ] && { output 'No logs found for selected hosts.' YELLOW; _exit 0; }
+    # Cat files, then sort them chronologically and pipe them to bat to display
+    cat "${logfiles[@]}" 2>/dev/null | sort -k1,2 | bat --style=grid,numbers --color=always --paging=always
+}
+# <=======================================================================>
+sub_status() {
+    title
+    # <=======================================================================>
+    # Print section about runtime status
+    # <=======================================================================>
+    output 'Runtime Status:' YELLOW !
+    # Get and show batch mode status
+    output '  Batch Mode:                    ' BLUE ! !;
+    is_locked batch && { output '<[ ACTIVE ]>' GREEN !; } || { output '<[ INACTIVE ]>' RED !; }
+    # Get and show daemon mode status
+    output '  Daemon Mode:                   ' BLUE ! !;
+    is_locked daemon && { output '<[ ACTIVE ]>' GREEN !; } || { output '<[ INACTIVE ]>' RED !; }
+    # Get and show Syncthing process status
+    output '  Syncthing Process:             ' BLUE ! !;
+    is_syncthing_running && { output '<[ ACTIVE ]>' GREEN !; } || { output '<[ INACTIVE ]>' RED !; }
+    output '' OFF !
+    # <=======================================================================>
+    # Print section about cryptographic keyring data
+    # <=======================================================================>
+    output 'Cryptographic Keyring:' YELLOW !
+    # Initialize default states
+    local st_val='<[ MISSING ]>' st_col='RED'
+    local id_val='<[ NONE ]>'    id_col='RED'
+    local tr_val='<[ NONE ]>'    tr_col='RED'
+    local sg_val='<[ NO ]>'      sg_col='RED'
+    local ct_val='<[ NO ]>'      ct_col='RED'
+    # Progressive override evaluation
+    if [ -d "$GPG_DIR" ]; then
+        st_val='<[ EMPTY ]>'
+        # Get keyring data about secret keys
+        local gpg_out="$(gpg --homedir "$GPG_DIR" --batch --yes --list-secret-keys 2>/dev/null)"
+        # Check if we got any output
+        if [ -n "$gpg_out" ]; then
+            st_val='<[ MASTER ]>'; st_col='YELLOW'
+            # Assert capabilities explicitly from key lines
+            grep -q '^sec.*\[.*C.*\]' <<< "$gpg_out" && { ct_val='<[ AVAILABLE ]>'; ct_col='GREEN'; }
+            grep -q '^ssb.*\[.*S.*\]' <<< "$gpg_out" && { sg_val='<[ AVAILABLE ]>'; sg_col='GREEN'; }
+            # Extract primary identity and trust level
+            id_val="$(grep -m 1 '^uid' <<< "$gpg_out" | sed 's/^uid[[:space:]]*//')"
+            # Use regex to separate trust level and identity
+            if [[ "$id_val" =~ ^\[([a-zA-Z]+)\][[:space:]]*(.*)$ ]]; then
+                tr_val="<[ ${BASH_REMATCH[1]^^} ]>"
+                id_val="${BASH_REMATCH[2]}"
+                case "$tr_val" in
+                    *'ULTIMATE'*) tr_col='GREEN';;
+                    *'FULL'*) tr_col='YELLOW';;
+                    *) tr_col='RED';;
+                esac
+            fi
+            # Check if defined identity
+            [[ -n "$id_val" ]] && id_col='CYAN' || id_val='<[ NONE ]>'
+            # Promote status if both Certification and Signing are verified
+            [[ "$ct_val" == '<[ AVAILABLE ]>' && "$sg_val" == '<[ AVAILABLE ]>' ]] && { st_val='<[ READY ]>'; st_col='GREEN'; }
+        fi
+    fi
+    output '  Keyring Status:                ' BLUE ! !; output "${st_val}" "${st_col}" !
+    output '  Signing Capability:            ' BLUE ! !; output "${sg_val}" "${sg_col}" !
+    output '  Certification Capability:      ' BLUE ! !; output "${ct_val}" "${ct_col}" !
+    output '' OFF !
+    output '  Primary Identity:              ' BLUE ! !; output "${id_val}" "${id_col}" !
+    output '  Trust Level:                   ' BLUE ! !; output "${tr_val}" "${tr_col}" !
+    output '' OFF !
+    output '  Keyring Path:                  ' BLUE ! !; output "${GPG_DIR}" WHITE !
+    output '' OFF !
+    # <=======================================================================>
+    # Print section about local host item statistics
+    # <=======================================================================>
+    output 'Item Statistics:' YELLOW !
+    output '  Inbox:                         ' BLUE ! !; output "$(find "$INBOX_DIR" -maxdepth 1 -type f \( -name "*.cmd" -o -name "*.tzst" \) 2>/dev/null | wc -l) items" CYAN !
+    output '  Done Store:                    ' BLUE ! !; output "$(find "$DONE_DIR" -maxdepth 1 -type f \( -name "*.cmd" -o -name "*.tzst" \) 2>/dev/null | wc -l) items" GREEN !
+    output '  Archived Store:                ' BLUE ! !; output "$(find "$ARCHIVED_DIR" -maxdepth 1 -type f \( -name "*.cmd" -o -name "*.tzst" \) 2>/dev/null | wc -l) items" PURPLE !
+    output '  Trashcan Store:                ' BLUE ! !; output "$(find "$TRASHCAN_DIR" -maxdepth 1 -type f -name "*.tzst" 2>/dev/null | wc -l) items" RED !
+    output '' OFF !
+}
+# <=======================================================================>
+sub_network() {
+    title
+    # <=======================================================================>
+    # Get known hosts from novacast folder
+    # <=======================================================================>
+    local hosts=($(get_known_hosts))
+    # <=======================================================================>
+    # Print section about network-related data
+    # <=======================================================================>
+    output 'Network Metadata:' YELLOW !
+    output '  Local Hostname:                ' BLUE ! !; output "${LOCALHOST}" CYAN !
+    output '  Discovered Hosts:          ' BLUE ! !; output "(${#hosts[@]}) ${hosts[*]:-'<[ NONE ]>'}" CYAN !
+    output '' OFF !
+    # <=======================================================================>
+    [ ${#hosts[@]} -eq 0 ] && return 0
+    # <=======================================================================>
+    # Check if Syncthing process is running before querying network
+    # <=======================================================================>
+    is_syncthing_running_or_message || return 0
+    # <=======================================================================>
+    # Get data once to optimize loop performance
+    # <=======================================================================>
+    local stats_json="$(curl -s -H "X-API-Key: ${ST_APIKEY}" "${ST_ADDRESS}/rest/stats/device" 2>/dev/null)"
+    local conn_json="$(syncthing cli show connections 2>/dev/null)"
+    # <=======================================================================>
+    local folder_id="$(get_folder_id)"
+    local folder_devices="$(get_folder_devices)"
+    local is_folder_paused="$(is_folder_paused && echo 'true' || echo 'false')"
+    # <=======================================================================>
+    # Iterate through known hosts and evaluate network data
+    # <=======================================================================>
+    for host in "${hosts[@]}"; do
+        # Get host Syncthing id
+        local id="$(get_device_id "$host")"
+        local sid="$(get_short_device_id "$host")"
+        # Print host node title
+        output 'Node [' YELLOW ! !; output "${host}" WHITE ! !; output ']' YELLOW ! !;
+        [ -n "$sid" ] && { output ' (' YELLOW ! !; output "$sid" WHITE ! !;  output ')' YELLOW ! !; }
+        output ':' YELLOW !
+        # Check whether we know the host id
+        if [ -z "$id" ]; then
+            output '  Status:                        ' BLUE ! !; output '<[ NONEXISTING ]>' RED !
+            output '' OFF !
+            continue
+        else
+            # Get state data from connection JSON of this host
+            local is_connected="$(jq -r --arg id "$id" '.connections[$id].connected // false' <<< "$conn_json")"
+            local is_paused="$(jq -r --arg id "$id" '.connections[$id].paused // false' <<< "$conn_json")"
+            # Get last seen from stats JSON of this host
+            local last_seen="$(jq -r --arg id "$id" '.[$id].lastSeen // empty' <<< "$stats_json")"
+            last_seen="$(tr 'T' ' ' <<< "$last_seen" | cut -d':' -f-3)"
+            # Switch on possible states (Online, Paused, Offline)
+            if [[ "$is_connected" == 'true' ]]; then
+                output '  Status:                        ' BLUE ! !; output '<[ ONLINE ]>' GREEN !
+                # Get connection type & IP address from connection JSON of this host
+                local c_type="$(jq -r --arg id "$id" '.connections[$id].type // empty' <<< "$conn_json" | awk '{print $1}')"
+                local c_addr="$(jq -r --arg id "$id" '.connections[$id].address // empty' <<< "$conn_json" | cut -d'/' -f3 | cut -d':' -f1)"
+                # Get session transfer data (in/out traffic) from connection JSON of this host
+                local ib="$(jq -r --arg id "$id" '.connections[$id].inBytesTotal // 0' <<< "$conn_json")"
+                local ob="$(jq -r --arg id "$id" '.connections[$id].outBytesTotal // 0' <<< "$conn_json")"
+                local ifmt="$(numfmt --to=iec --suffix=B "$ib" 2>/dev/null || echo "${ib}B")"
+                local ofmt="$(numfmt --to=iec --suffix=B "$ob" 2>/dev/null || echo "${ob}B")"
+                # Get remote client version from connection JSON of this host
+                local c_ver="$(jq -r --arg id "$id" '.connections[$id].clientVersion // empty' <<< "$conn_json")"
+                # Print summary of retrieved data for online host
+                output '  Connection:                    ' BLUE ! !; [[ -n "$c_type" ]] && output "${c_type} (${c_addr:-Unknown})" CYAN ! || output '<[ NONE ]>' RED !
+                output '  Session Traffic:               ' BLUE ! !; output "${ifmt} ⇊ ${COLORS[PURPLE]}${ofmt} ⇈ " YELLOW !
+                output '  Syncthing Version:             ' BLUE ! !; [[ -n "$c_ver" ]] && output "$c_ver" WHITE ! || output '<[ UNKNOWN ]>' RED !
+            elif [[ "$is_paused" == 'true' ]]; then
+                output '  Status:                        ' BLUE ! !; output '<[ PAUSED ]>' YELLOW !
+            else
+                output '  Status:                        ' BLUE ! !; output '<[ OFFLINE ]>' RED !
+            fi
+            # Always print last seen
+            output '  Last Seen:                     ' BLUE ! !; output "$last_seen" CYAN !
+            output '' OFF !
+            # Check if folder is shared with host
+            if grep -q "$id" <<< "$folder_devices"; then
+                output '  Folder:                        ' BLUE ! !; output '<[ SHARED ]>' GREEN !
+                # Check if folder is paused
+                if [[ "$is_folder_paused" == 'true' ]]; then
+                    output '  Sync State:                    ' BLUE ! !; output '<[ PAUSED ]>' YELLOW !
+                else
+                    # Get completion JSON from REST API once for host
+                    local comp_json="$(curl -s -H "X-API-Key: ${ST_APIKEY}" "${ST_ADDRESS}/rest/db/completion?device=${id}&folder=${folder_id}" 2>/dev/null)"
+                    # Get completion percentage
+                    local completion="$(jq -r '.completion // empty' <<< "$comp_json")"
+                    # Check if completion is full
+                    if [[ "${completion%%.*}" == '100' ]]; then
+                        output '  Sync State:                    ' BLUE ! !; output '<[ SYNCED (100%) ]>' GREEN !
+                    else
+                        # Get needed items and needed bytes
+                        local nb="$(jq -r '.needBytes // 0' <<< "$comp_json")"
+                        local need_items="$(jq -r '.needItems // 0' <<< "$comp_json")"
+                        local nfmt="$(numfmt --to=iec --suffix=B "$nb" 2>/dev/null || echo "${nb}B")"
+                        output '  Sync State:                    ' BLUE ! !; output "<[ SYNCING (${completion%%.*}%) ]> ${COLORS[PURPLE]}${nfmt}⇊  [${need_items}i]" YELLOW !
+                    fi
+                fi
+            else
+                output '  Folder:                        ' BLUE ! !; output '<[ UNSHARED ]>' RED !
+            fi
+            output '' OFF !
+        fi
+    done
+}
+# <=======================================================================>
+sub_daemon() {
+    check_packages 'inotifywait:inotify-tools' 'kitty'
+    # Acquire daemon mode lock
+    lock daemon
+    # Print informative message
+    output "Starting daemon for host <${LOCALHOST}>..." PURPLE
+    # Write log entry of daemon start
+    write_log 'Daemon<start>' "$LOCALHOST" "$LOCALHOST" 'Started watching inbox for changes' 'DAEMON'
+    # Persistent kernel event monitoring loop
+    inotifywait -m -e close_write -e moved_to --format '%f' "$INBOX_DIR" 2>/dev/null | while read -r file; do
+        # Skip any irrelevant files
+        [[ "$file" == *.cmd || "$file" == *.tzst ]] || continue
+        # Sleep to allow others to process it first (like ricochet listeners)
+        sleep 5; [ -f "${INBOX_DIR}/${file}" ] || continue
+        # Run inbox item in new kitty window
+        kitty --class novacast-run -e "$(dirname "${BASH_SOURCE[0]}")/novacast" cmd "${INBOX_DIR}/${file}" &>/dev/null &
+        # Notify user of command received
+        notify 'Novacast' 'emblem-synchronizing' 'Command Received' "Host: $(sed -n 's/^ORIGIN=//p' "${INBOX_DIR}/${file}" | tr -d \')"; sound 'message-new-instant'
+        # Output current entry line
+        output "Received item: " BLUE ! !; output "$file" CYAN;
+    done
+    # Write log entry of daemon stop
+    write_log 'Daemon<stop>' "$LOCALHOST" "$LOCALHOST" 'Stopped watching inbox for changes' 'DAEMON'
+}
+# <=======================================================================>
+sub_pause() {
+    # Check if syncthing is running
+    is_syncthing_running_or_message || return 0;
+    # Get novacast folder id
+    local folder_id="$(get_folder_id)"
+    # Switch on paused state
+    if is_folder_paused; then
+        syncthing cli config folders "$folder_id" paused set false || return 1
+        output "Folder sync resumed" GREEN
+    else
+        syncthing cli config folders "$folder_id" paused set true || return 1
+        output "Folder sync paused" YELLOW
+    fi
+    return 0
+}
+# <=======================================================================>
+sub_match() {
+    title
+    local cmd="$*" bl_expr wl_expr
+    # Output match if any, or none otherwise
+    bl_expr="$(check_match "$BL_FILE" "$cmd")" && { output 'Blacklist Match: ' BLUE ! !; output "$bl_expr" CYAN !; } || { output 'Blacklist Match: ' BLUE ! !; output '<[NONE]>' CYAN !; }
+    wl_expr="$(check_match "$WL_FILE" "$cmd")" && { output 'Whitelist Match: ' BLUE ! !; output "$wl_expr" CYAN; } || { output 'Whitelist Match: ' BLUE ! !; output '<[NONE]>' CYAN; }
+    return 0
+}
+# <=======================================================================>
+sub_cmd() {
+    local item="$1" count="${2:-1}" total="${3:-1}"
+    # Check if a file path was provided
+    [ -z "$item" ] && { output 'Missing required target file to process.' RED; return 1; }
+    # Check if provided file path exists
+    [ -f "$item" ] || { output "Target file '${item}' doesnt exist." RED; return 1; }
+    # Acquire lock on the file (RenameLock)
+    local lock_file
+    lock_file="$(acquire_item "$item")" || { output "Couldnt acquire lock on file '${item}'." RED; return 1; }
+    export LOCKED_FILE="$lock_file"
+    # Output current entry line
+    output "Executing item (${count}/${total}): " BLUE ! !; output "$item" CYAN;
+    # Execute item processing
+    execute_item "$lock_file" "$count" "$total"
+}
+# <=======================================================================>
+sub_batch() {
+    title
+    # Acquire lock
+    lock batch
+    # Declare items array
+    local items=()
+    # Loop through all items in inbox
+    for item in "${INBOX_DIR}/"*.{cmd,tzst}; do
+        # Skip if they are not files
+        [ -f "$item" ] || continue
+        items+=("$item")
+    done
+    # Get total number of items
+    local total="${#items[@]}"
+    # Check if there is any items to proccess
+    [ "$total" -eq 0 ] && { output 'Inbox is empty.' GREEN; return 0; }
+    # Output start message
+    output "Starting batch execution for ${total} pending items..." YELLOW
+    # Initialize counter
+    local count=1 good=0
+    # Loop through found items
+    for item in "${items[@]}"; do
+        ((good++))
+        sub_cmd "$item" "$count" "$total" || { output "Skipping..." YELLOW; ((good--)); }
+        ((count++))
+    done
+    # Output end message
+    output "Finished batch execution of ${good}/${total} items!" GREEN
+}
+# <=======================================================================>
+sub_help() {
+    title
+    # <=======================================================================>
+    output 'Usage: novacast [-h <host>...] [-e] [-p <path>] [-t <seconds>] [-u] [-o] [-d] <subcommand> [args...]' WHITE !
+    output '' OFF !
+    # <=======================================================================>
+    output 'Command Flags:' YELLOW !
+    output '  -h <host>                  ' BLUE ! !; output 'Target specific host(s). Defaults to all known hosts except localhost.' CYAN !
+    output '  -e                         ' BLUE ! !; output 'Mirror command execution locally immediately after broadcasting to hosts.' CYAN !
+    output '  -p <path>                  ' BLUE ! !; output 'Override remote execution directory which defaults to current working directory.' CYAN !
+    output '  -t <seconds>               ' BLUE ! !; output 'Set command Time-To-Live (TTL). Defaults to indefinitely.' CYAN !
+    output '  -u                         ' BLUE ! !; output 'Mark payload as urgent with priority execution status.' CYAN !
+    output '  -o                         ' BLUE ! !; output 'Allow file overwriting on file transfer operations.' CYAN !
+    output '  -d                         ' BLUE ! !; output 'Skip indefinite wait for ricochet response on ricochet and screenshot subcommands.' CYAN !
+    output '  -x                         ' BLUE ! !; output 'Open interactive target host(s) selection prompt.' CYAN !
+    output '' OFF !
+    # <=======================================================================>
+    output 'Subcommands:' YELLOW !
+    output '  run <cmd...>               ' BLUE ! !; output 'Execute raw bash commands on target host(s).' CYAN !
+    output '  open <file/link> [app]     ' BLUE ! !; output 'Open a file or URL in target host(s) using the specified application (or xdg-open).' CYAN !
+    output '  clip                       ' BLUE ! !; output 'Send local X11 clipboard to target host(s) X11 clipboard.' CYAN !
+    output '  notify <title> [body]      ' BLUE ! !; output 'Trigger native desktop notification on target host(s).' CYAN !
+    output '  send <paths...>            ' BLUE ! !; output "Send files into target host(s) Novacast \$SEND_DIR ($SEND_DIR)." CYAN !
+    output '  mv <paths...> <dest>       ' BLUE ! !; output 'Send file and directories to specified target host(s) path. Avoids overwritting files unless -o is set. Deletes files and directories locally.' CYAN !
+    output '  cp <paths...> <dest>       ' BLUE ! !; output 'Send file and directories to specified target host(s) path. Avoids overwritting files unless -o is set.' CYAN !
+    output '  echo <txt>                 ' BLUE ! !; output 'Send plain text string to target host(s).' CYAN !
+    output '  cat <file>                 ' BLUE ! !; output 'Send local file contents to target host(s).' CYAN !
+    output '  glow <txt/file>            ' BLUE ! !; output 'Send markdown to render it on target host(s).' CYAN !
+    output '  exec <file>                ' BLUE ! !; output 'Send executable file to target host(s) and execute it in ephemeral directory.' CYAN !
+    output '  ricochet <cmd>             ' BLUE ! !; output 'Execute raw bash commands on target host(s) and get the output sent back. TTL is set to 1h by default.' CYAN !
+    output '  screenshot                 ' BLUE ! !; output 'Take a screenshot of the target host(s) full screen and get it sent back. TTL is set to 1h by default.' CYAN !
+    output '  diff|delta <file> r:<file> ' BLUE ! !; output 'Get the diff between two files with at least one being on the target host(s). Prefix '\''r:'\'' indicates remote file. TTL is set to 1h by default.' CYAN !
+    output '  ping                       ' BLUE ! !; output 'Get the time it takes for a command to get to the target host(s) and back. TTL is set to 5m by default.' CYAN !
+    output '  audio <action>             ' BLUE ! !; output 'Control multimedia players on target host(s) (play, pause, play-pause, next, previous, and other playerctl commands).' CYAN !
+    output '' OFF !
+    output '  logs                       ' BLUE ! !; output 'Print chronologically sorted logs of selected hosts. Shows all logs by default.' CYAN !
+    output '  status                     ' BLUE ! !; output 'Show the current status and general information about the application.' CYAN !
+    output '  network                    ' BLUE ! !; output 'Show detailed information about Syncthing and the syncronization status.' CYAN !
+    output '  daemon                     ' BLUE ! !; output 'Start persistent inotifywait background monitor for inbox event spawning.' CYAN !
+    output '  pause                      ' BLUE ! !; output 'Toggle Syncthing synchronization of the Novacast folder.' CYAN !
+    output '  match <cmd>                ' BLUE ! !; output 'Check if a command triggers a whitelist match, a blacklist match or none.' CYAN !
+    output '  cmd <file>                 ' BLUE ! !; output 'Process a single inbox item (*.cmd or *.tzst).' CYAN !
+    output '  batch                      ' BLUE ! !; output 'Process all pending inbox items (*.cmd or *.tzst). Default subcommand.' CYAN !
+    output '' OFF !
+}
+# <=======================================================================>
+#  [Sequential] Novacast:
+# <=======================================================================>
+#  Output newline so text is separated from command
+# <=======================================================================>
+output '' OFF !
+# <=======================================================================>
+#  Check dependencies
+# <=======================================================================>
+check_packages 'gpg' 'tar' 'zstd' 'sha256sum' 'jq' 'numfmt:coreutils' 'syncthing' 'tree' 'fzf'
+# <=======================================================================>
+#  Initialize environment
+# <=======================================================================>
+init_topology || _exit 1
+init_syncthing || _exit 1
+exec_retention || _exit 1
+# <=======================================================================>
+trap 'cleanup' EXIT
+trap 'cleanup exit' INT TERM HUP
+# <=======================================================================>
+#  Parse Global Command Line Flags
+# <=======================================================================>
+while getopts ':h:p:t:euodx' opt; do
+    case "$opt" in
+        h) [ -d "${BASE_DIR}/${OPTARG}" ] && TARGET_HOSTS+=("$OPTARG") || { output "Host <${OPTARG}> is not a known host. Aborting..." RED; _exit 1; };;
+        e) FLAG_EXEC='true';;
+        p) FLAG_PATH="$OPTARG";;
+        t) FLAG_TTL="$OPTARG";;
+        u) FLAG_PRIORITY='true';;
+        o) FLAG_OVERWRITE='true';;
+        d) FLAG_DETACH='true';;
+        x)
+            TARGET_HOSTS=("$(
+                printf '%s\n' $(get_known_hosts) ${LOCALHOST} | fzf \
+                --ansi \
+                --cycle \
+                --multi \
+                --style=full \
+                --color=dark \
+                --smart-case \
+                --info=inline \
+                --padding 1,2 \
+                --marker='X ' \
+                --pointer='>' \
+                --scroll-off 3 \
+                --delimiter='\t' \
+                --ghost 'Search' \
+                --border=rounded \
+                --prompt='->_<> ' \
+                --input-label '<< Filter >>' \
+                --header-label '<< Keybinds >>' \
+                --color 'border:#555555,label:#dddddd' \
+                --border-label "<< Novacast: Known Hosts >>" \
+                --color 'list-border:#4b6e54,list-label:#a3d9a5' \
+                --color 'input-border:#805555,input-label:#f4bbbb' \
+                --header="ESC: Exit | TAB: Select | ENTER: Continue" \
+                --color 'header-border:#4a76a8,header-label:#a1c4f0' \
+                --bind 'result:transform-list-label:[ -z "$FZF_QUERY" ] && echo "<< $FZF_MATCH_COUNT items >>" || echo "<< $FZF_MATCH_COUNT matches >>"'
+            )")
+            # Check if anything was selected
+            [ -z "${TARGET_HOSTS[@]}" ] && { output 'Selection aborted...' YELLOW; _exit 0; }
+            ;;
+        \?) output "Invalid option -${OPTARG}" RED; _exit 1;;
+        :)  output "Option -${OPTARG} requires an argument." RED; _exit 1;;
+    esac
+done
+# <=======================================================================>
+shift $((OPTIND - 1)) # Consume flags
+# <=======================================================================>
+#  Subcommand Switch
+# <=======================================================================>
+SUBCOMMAND="$1"
+shift || true # Consume subcommand
+# <=======================================================================>
+case "$SUBCOMMAND" in
+    run)        sub_run "$@" || _exit 1;;
+    open)       sub_open "$@" || _exit 1;;
+    clip)       sub_clip "$@" || _exit 1;;
+    notify)     sub_notify "$@" || _exit 1;;
+    send)       sub_send "$@" || _exit 1;;
+    mv)         sub_mv "$@" || _exit 1;;
+    cp)         sub_cp "$@" || _exit 1;;
+    echo)       sub_echo "$@" || _exit 1;;
+    cat)        sub_cat "$@" || _exit 1;;
+    glow)       sub_glow "$@" || _exit 1;;
+    exec)       sub_exec "$@" || _exit 1;;
+    ricochet)   sub_ricochet "$@" || _exit 1;;
+    screenshot) sub_screenshot || _exit 1;;
+    diff|delta) sub_diff "$@" || _exit 1;;
+    ping)       sub_ping || _exit 1;;
+    audio)      sub_audio "$@" || _exit 1;;
+    logs)       sub_logs "$@" || _exit 1;;
+    status)     sub_status || _exit 1;;
+    network)    sub_network || _exit 1;;
+    daemon)     sub_daemon || _exit 1;;
+    pause)      sub_pause || _exit 1;;
+    match)      sub_match "$@" || _exit 1;;
+    cmd)        sub_cmd "$@" || _exit 1;;
+    batch|'')   sub_batch || _exit 1;;
+    help)       sub_help || _exit 1;;
+    *)          output "Unknown subcommand: ${SUBCOMMAND}" RED; sub_help; _exit 1;;
+esac
+# <=======================================================================>
+_exit 0
+# <=======================================================================>

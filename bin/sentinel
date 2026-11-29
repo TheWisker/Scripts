@@ -1,0 +1,393 @@
+#!/bin/bash
+# <==================================================================>
+
+#   ███████╗███████╗███╗   ██╗████████╗██╗███╗   ██╗███████╗██╗
+#   ██╔════╝██╔════╝████╗  ██║╚══██╔══╝██║████╗  ██║██╔════╝██║
+#   ███████╗█████╗  ██╔██╗ ██║   ██║   ██║██╔██╗ ██║█████╗  ██║
+#   ╚════██║██╔══╝  ██║╚██╗██║   ██║   ██║██║╚██╗██║██╔══╝  ██║
+#   ███████║███████╗██║ ╚████║   ██║   ██║██║ ╚████║███████╗███████╗
+#   ╚══════╝╚══════╝╚═╝  ╚═══╝   ╚═╝   ╚═╝╚═╝  ╚═══╝╚══════╝╚══════╝
+
+# <==================================================================>
+#                         @Author: TheWisker
+# <==================================================================>
+#                      Pacman-based HIDS Module
+# <==================================================================>
+#  [Imports] Input/Output & Utils:
+# <==================================================================>
+source "$(dirname "${BASH_SOURCE[0]}")/../lib/inout"
+source "$(dirname "${BASH_SOURCE[0]}")/../lib/utils"
+# <==================================================================>
+#  [Variables] Title & Paths:
+# <==================================================================>
+TITLE='
+███████╗███████╗███╗   ██╗████████╗██╗███╗   ██╗███████╗██╗
+██╔════╝██╔════╝████╗  ██║╚══██╔══╝██║████╗  ██║██╔════╝██║
+███████╗█████╗  ██╔██╗ ██║   ██║   ██║██╔██╗ ██║█████╗  ██║
+╚════██║██╔══╝  ██║╚██╗██║   ██║   ██║██║╚██╗██║██╔══╝  ██║
+███████║███████╗██║ ╚████║   ██║   ██║██║ ╚████║███████╗███████╗
+╚══════╝╚══════╝╚═╝  ╚═══╝   ╚═╝   ╚═╝╚═╝  ╚═══╝╚══════╝╚══════╝'
+# <==================================================================>
+CONFIG_DIR='/etc/sentinel'
+LIB_DIR='/var/lib/sentinel'
+LOG_DIR='/var/log/sentinel'
+# <==================================================================>
+LOGFILE="${LOG_DIR}/audit.log"
+REPORT_DIR="${LOG_DIR}/reports"
+REPORT_FILE="${REPORT_DIR}/$(date +%s).md"
+# <==================================================================>
+WHITELIST_INTEGRITY="${CONFIG_DIR}/integrity.wl"
+WHITELIST_ORPHAN="${CONFIG_DIR}/orphan.wl"
+WHITELIST_ETC="${CONFIG_DIR}/etc.wl"
+# <==================================================================>
+GIT_DIR="${LIB_DIR}/etc.git"
+WORK_TREE='/etc'
+# <==================================================================>
+CRITICAL_PATHS=('/bin' '/sbin' '/usr/bin' '/usr/sbin' '/usr/share' '/tmp' '/var/tmp' '/dev/shm')
+COMPROMISED=0
+# <==================================================================>
+#  [Functional] Sentinel:
+# <==================================================================>
+#  Log to structured audit file
+# <==================================================================>
+audit_log() {
+    echo "[$(date '+%Y-%m-%d %H:%M:%S')] ${1}" >> "$LOGFILE"
+}
+# <==================================================================>
+#  Print the title with its centered subtitle
+# <==================================================================>
+title() {
+    output "$TITLE" PURPLE
+    output "$(center_text 'Sentinel HIDS Module' "$(get_max_length "$TITLE")")" PURPLE
+}
+# <==================================================================>
+#  [Sequential] Sentinel:
+# <==================================================================>
+#  Check if script is running as root
+# <==================================================================>
+[[ $EUID -eq 0 ]] || { output '\nSentinel must be run as root!' RED; _exit 1; }
+# <==================================================================>
+#  Check Dependencies
+# <==================================================================>
+check_packages 'pacman' 'find:findutils' 'glow' 'git' # 'novacast'
+# <==================================================================>
+#  Ensure configuration, lib, and log directories exist
+# <==================================================================>
+[[ -d "$CONFIG_DIR" ]] || mkdir -p "$CONFIG_DIR"; chmod 700 "$CONFIG_DIR"
+[[ -d "$LIB_DIR" ]] || mkdir -p "$LIB_DIR"; chmod 700 "$LIB_DIR"
+[[ -d "$LOG_DIR" ]] || mkdir -p "$LOG_DIR"; chmod 700 "$LOG_DIR"
+[[ -d "$REPORT_DIR" ]] || mkdir -p "$REPORT_DIR"; chmod 700 "$REPORT_DIR"
+# <==================================================================>
+#  Initialize Environment
+# <==================================================================>
+touch "$LOGFILE"; chmod 600 "$LOGFILE"
+# <==================================================================>
+#  Cleanup: Remove reports older than 180 days
+# <==================================================================>
+find "$REPORT_DIR" -type f -name '*.md' -mtime +180 -exec rm -f {} \;
+# <==================================================================>
+#  Generate default integrity whitelist if missing
+# <==================================================================>
+if [[ ! -f "$WHITELIST_INTEGRITY" ]]; then
+    {
+        echo '# Sentinel System Integrity Whitelist'
+        echo '# Paths matching these regular expressions will bypass cryptographic integrity checks.'
+        echo '/etc/'
+        echo '/var/log/'
+        echo '/var/cache/'
+    } > "$WHITELIST_INTEGRITY"
+fi; chmod 600 "$WHITELIST_INTEGRITY"
+# <==================================================================>
+#  Generate default orphan whitelist if missing
+# <==================================================================>
+if [[ ! -f "$WHITELIST_ORPHAN" ]]; then
+    {
+        echo '# Sentinel Orphan Binary Whitelist'
+        echo '# Paths matching these regular expressions will be excluded from unauthorized binary detection'
+    } > "$WHITELIST_ORPHAN"
+fi; chmod 600 "$WHITELIST_ORPHAN"
+# <==================================================================>
+#  Generate default configuration drift whitelist if missing
+# <==================================================================>
+if [[ ! -f "$WHITELIST_ETC" ]]; then
+    {
+        echo '# Sentinel Configuration Drift Whitelist'
+        echo '# Uses standard .gitignore glob syntax to exclude files in /etc from version tracking'
+        echo 'ld.so.cache'
+        echo 'mtab'
+        echo 'resolv.conf'
+        echo 'adjtime'
+    } > "$WHITELIST_ETC"
+fi; chmod 600 "$WHITELIST_ETC"
+# <==================================================================>
+#  Bootstrap Detached Git Repository for /etc
+# <==================================================================>
+if [[ ! -d "$GIT_DIR" ]]; then
+    output 'Git repository for /etc will be initialized as it doesnt exist' BLUE
+    start_spinner 'Initializing git repository'
+    git --git-dir="$GIT_DIR" --work-tree="$WORK_TREE" init &>/dev/null
+    # Establish repository configuration
+    git --git-dir="$GIT_DIR" --work-tree="$WORK_TREE" config user.name 'Sentinel'
+    git --git-dir="$GIT_DIR" --work-tree="$WORK_TREE" config user.email 'Sentinel@Stellarch'
+    git --git-dir="$GIT_DIR" --work-tree="$WORK_TREE" config core.excludesFile "$WHITELIST_ETC"
+    # Perform initial silent commit to establish baseline without triggering alert
+    git --git-dir="$GIT_DIR" --work-tree="$WORK_TREE" add -A
+    git --git-dir="$GIT_DIR" --work-tree="$WORK_TREE" commit -m 'Initial baseline' &>/dev/null
+    stop_spinner
+    output 'All current files in /etc will be flagged as valid!' YELLOW
+    pause
+fi
+# <==================================================================>
+git --git-dir="$GIT_DIR" --work-tree="$WORK_TREE" config user.name 'Sentinel'
+git --git-dir="$GIT_DIR" --work-tree="$WORK_TREE" config user.email 'Sentinel@Stellarch'
+git --git-dir="$GIT_DIR" --work-tree="$WORK_TREE" config core.excludesFile "$WHITELIST_ETC"
+# <==================================================================>
+#  Bootstrap markdown report
+# <==================================================================>
+{
+    echo '# 🛡️ Sentinel HIDS Report'
+    echo ''
+    echo 'Sentinel Host-based Intrusion Detection System (HIDS) execution summary.'
+    echo 'This report aggregates cryptographic checksum mismatches, unauthorized binary drop-offs, and configuration drift.'
+    echo ''
+    echo "- **Node**: \`$(hostname)\`"
+    echo "- **Kernel**: \`$(uname -r)\`"
+    echo "- **Date**: \`$(date '+%Y-%m-%d %H:%M:%S')\`"
+    echo "- **Uptime**: \`$(uptime -p)\`"
+    echo "- **Trust Baseline**: \`$(date -r /var/lib/pacman/local '+%Y-%m-%d %H:%M:%S')\`"
+    echo ''
+} > "$REPORT_FILE"
+# <==================================================================>
+#  Main Execution
+# <==================================================================>
+clear; title
+# <==================================================================>
+#  Phase 1: System Integrity Validation
+# <==================================================================>
+# Output phase header
+output "$(center_text '<<PHASE 1>>' "$(get_max_length "$TITLE")")" PURPLE !
+output "$(center_text 'System Integrity Validation' "$(get_max_length "$TITLE")")" PURPLE
+# Gather all installed packages
+start_spinner 'Querying local package database'
+mapfile -t packages < <(pacman -Qq)
+stop_spinner
+# Load and compile integrity whitelist
+mapfile -t integrity_rules < <(grep -vE '^\s*(#|$)' "$WHITELIST_INTEGRITY")
+integrity_filter="$(IFS='|'; echo "${integrity_rules[*]}")"
+# Set fallback regex if empty to avoid matching everything and filtering it all
+[[ -z "$integrity_filter" ]] && integrity_filter='^\b$'
+# Initialize percentage-related variables
+total=${#packages[@]}; count=0; percentage=0; last=-1
+# Declare issues array
+integrity_issues=()
+# Start visual spinner
+start_spinner 'Auditing root filesystem against Pacman trust registry [0%]'
+# Loop through all installed packages
+for pkg in "${packages[@]}"; do
+    # Evaluate package strict modifications, filtering against the whitelist
+    while IFS= read -r issue; do
+        # Append to array if the line is not empty
+        [[ -n "$issue" ]] && integrity_issues+=("$issue")
+    done < <(pacman -Qkk "$pkg" 2>&1 | grep -iE '(mismatch|missing)' | grep -vE "$integrity_filter")
+    # Increment processed counter
+    ((count++))
+    # Calculate current percentage
+    percentage=$(( (count * 100) / total ))
+    # Update spinner only if percentage has increased
+    if [[ $percentage -gt $last ]]; then
+        stop_spinner
+        start_spinner "Auditing root filesystem against Pacman trust registry [${percentage}%]"
+        last=$percentage
+    fi
+done
+# Stop visual spinner
+stop_spinner
+# Check if issues array has elements
+if [[ ${#integrity_issues[@]} -gt 0 ]]; then
+    # Flag the system as compromised
+    COMPROMISED=1
+    # Output visual feedback
+    output 'Integrity violations detected!' RED
+    # Append section header and data to markdown report
+    {
+        echo '## Integrity Violations'
+        echo ''
+        echo 'The following system files failed the cryptographic integrity validation.'
+        echo 'These files show a **checksum mismatch** or are **missing** compared to the trusted **package baseline**.'
+        echo ''
+        for issue in "${integrity_issues[@]}"; do
+            echo "- ${issue}"
+        done
+        echo ''
+        echo '### Filters'
+        echo ''
+        echo 'The following regular expressions were applied to exclude specific paths from the cryptographic integrity audit:'
+        echo ''
+        if [[ ${#integrity_rules[@]} -gt 0 ]]; then
+            for rule in "${integrity_rules[@]}"; do
+                echo "- \`${rule}\`"
+            done
+        else
+            echo '- `None`'
+        fi
+        echo ''
+    } >> "$REPORT_FILE"
+else
+    # Output success feedback
+    output 'System integrity verified.' GREEN
+fi
+# <==================================================================>
+#  Phase 2: Orphan Binary Detection
+# <==================================================================>
+# Output phase header
+output "$(center_text '<<PHASE 2>>' "$(get_max_length "$TITLE")")" PURPLE !
+output "$(center_text 'Unauthorized Binary Detection' "$(get_max_length "$TITLE")")" PURPLE
+# Gather all target files into an array
+start_spinner 'Locating executables'
+mapfile -d '' files < <(find "${CRITICAL_PATHS[@]}" -type f -executable -print0 2>/dev/null)
+stop_spinner
+# Load and compile orphan whitelist
+mapfile -t orphan_rules < <(grep -vE '^\s*(#|$)' "$WHITELIST_ORPHAN")
+orphan_filter="$(IFS='|'; echo "${orphan_rules[*]}")"
+# Initialize percentage-related variables
+total=${#files[@]}; count=0; percentage=0; last=-1
+# Declare orphans array
+orphans=()
+# Start visual spinner
+start_spinner 'Scanning critical paths [0%]'
+# Loop through all gathered executable files
+for file in "${files[@]}"; do
+    # Increment processed counter
+    ((count++))
+    # Calculate current percentage
+    percentage=$(( (count * 100) / total ))
+    # Update spinner only if percentage has increased
+    if [[ $percentage -gt $last ]]; then
+        stop_spinner
+        start_spinner "Scanning critical paths [${percentage}%]"
+        last=$percentage
+    fi
+    # Check against orphan whitelist to skip authorized files
+    [[ -n "$orphan_filter" ]] && [[ "$file" =~ $orphan_filter ]] && continue
+    # Check if the file belongs to any signed package in the local pacman db
+    if ! pacman -Qo "$file" &>/dev/null; then
+        # Append to orphans array
+        orphans+=("$file")
+    fi
+done
+# Stop visual spinner
+stop_spinner
+# Check if orphans array has elements
+if [[ ${#orphans[@]} -gt 0 ]]; then
+    # Flag the system as compromised
+    COMPROMISED=1
+    # Output visual feedback
+    output 'Unauthorized binaries found!' RED
+    # Append section header and data to markdown report
+    {
+        echo '## Unauthorized Binaries'
+        echo ''
+        echo 'The following untracked executables were detected in critical system paths.'
+        echo 'These binaries **do not belong** to any managed package in the **pacman database**.'
+        echo ''
+        for orphan in "${orphans[@]}"; do
+            echo "- ${orphan}"
+        done
+        echo ''
+        echo '### Filters'
+        echo ''
+        echo 'The following regular expressions were applied to explicitly exempt specific paths from the unauthorized binary detection:'
+        echo ''
+        if [[ ${#orphan_rules[@]} -gt 0 ]]; then
+            for rule in "${orphan_rules[@]}"; do
+                echo "- \`${rule}\`"
+            done
+        else
+            echo '- `None`'
+        fi
+        echo ''
+    } >> "$REPORT_FILE"
+else
+    # Output success feedback
+    output 'No unauthorized binaries found!' GREEN
+fi
+# <==================================================================>
+#  Phase 3: Configuration Drift Detection
+# <==================================================================>
+# Output phase header
+output "$(center_text '<<PHASE 3>>' "$(get_max_length "$TITLE")")" PURPLE !
+output "$(center_text 'Configuration Drift Detection' "$(get_max_length "$TITLE")")" PURPLE
+# Start visual spinner
+start_spinner 'Taking /etc snapshot and analyzing drift'
+# Stage all current changes, applying the whitelist exclusions automatically
+git --git-dir="$GIT_DIR" --work-tree="$WORK_TREE" add -A
+# Check if there are any changes staged using porcelain mode (script-friendly index)
+drift_index="$(git --git-dir="$GIT_DIR" --work-tree="$WORK_TREE" status --porcelain)"
+# Stop visual spinner
+stop_spinner
+# Check if drift index is not empty
+if [[ -n "$drift_index" ]]; then
+    # Flag the system as compromised
+    COMPROMISED=1
+    # Output visual feedback
+    output 'Configuration drift detected!' RED
+    # Get previous commit hash before committing
+    prev_commit="$(git --git-dir="$GIT_DIR" --work-tree="$WORK_TREE" rev-parse --short HEAD)"
+    # Extract diff of the staged changes
+    drift_diff="$(git --git-dir="$GIT_DIR" --work-tree="$WORK_TREE" diff --cached)"
+    # Commit the changes to establish the new baseline
+    start_spinner 'Making commit for drift snapshot'
+    git --git-dir="$GIT_DIR" --work-tree="$WORK_TREE" commit -m "Sentinel snapshot: $(date '+%Y-%m-%d %H:%M:%S')" &>/dev/null
+    stop_spinner
+    # Get new current commit hash
+    curr_commit="$(git --git-dir="$GIT_DIR" --work-tree="$WORK_TREE" rev-parse --short HEAD)"
+    # Append section header and data to markdown report
+    {
+        echo '## Configuration Drift (`/etc`)'
+        echo ''
+        echo 'Sentinel detected mutations in the configuration directory.'
+        echo 'A new snapshot has been committed to the local repository to track these changes.'
+        echo ''
+        echo "- **Previous Commit**: \`${prev_commit}\`"
+        echo "- **Current Commit**: \`${curr_commit}\`"
+        echo ''
+        echo '### Modified Files Index'
+        echo '```text'
+        echo "$drift_index"
+        echo '```'
+        echo ''
+        echo '### File Differences'
+        echo '```diff'
+        echo "$drift_diff"
+        echo '```'
+        echo ''
+    } >> "$REPORT_FILE"
+else
+    # Output success feedback
+    output 'No configuration drift detected.' GREEN
+fi
+# <==================================================================>
+#  Finalize Scan
+# <==================================================================>
+output 'System flagged as ' BLUE ! !
+# Check if the system was flagged as compromised
+if [[ $COMPROMISED -eq 1 ]]; then
+    # Log status to internal audit file
+    audit_log 'Audit finished with COMPROMISED status.'
+    # Broadcast the markdown report to all hosts
+    novacast glow "$REPORT_FILE" &>/dev/null || true
+    # Print local compromised status
+    output 'COMPROMISED' RED
+    # Pause and show report with glow
+    pause; glow -p "$REPORT_FILE"
+    # Exit with error code
+    _exit 1
+else
+    # Log status to internal audit file
+    audit_log 'Audit finished with SECURE status.'
+    # Print local secure status
+    output 'SECURE' GREEN
+    # Exit with success code
+    _exit 0
+fi
+# <==================================================================>

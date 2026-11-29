@@ -1,0 +1,114 @@
+#!/bin/bash
+# <=========================================================>
+
+#   ██╗   ██╗███████╗██████╗ ███╗   ███╗███╗   ██╗████████╗
+#   ██║   ██║██╔════╝██╔══██╗████╗ ████║████╗  ██║╚══██╔══╝
+#   ██║   ██║███████╗██████╔╝██╔████╔██║██╔██╗ ██║   ██║
+#   ██║   ██║╚════██║██╔══██╗██║╚██╔╝██║██║╚██╗██║   ██║
+#   ╚██████╔╝███████║██████╔╝██║ ╚═╝ ██║██║ ╚████║   ██║
+#    ╚═════╝ ╚══════╝╚═════╝ ╚═╝     ╚═╝╚═╝  ╚═══╝   ╚═╝
+
+# <=========================================================>
+#                    @Author: TheWisker
+# <=========================================================>
+#        Script to respond to USB events from udiskie
+# <=========================================================>
+#  [Imports] Input/Output & Utils:
+# <=========================================================>
+source "$(dirname "${BASH_SOURCE[0]}")/../lib/inout"
+source "$(dirname "${BASH_SOURCE[0]}")/../lib/utils"
+# <=========================================================>
+#  [Variables] Arguments and Tracking directory:
+# <=========================================================>
+EVENT="$1"
+FSLABEL="$2"
+MOUNTPOINT="$3"
+TRACKDIR="/tmp/unisond"
+trackfile="${TRACKDIR}/${FSLABEL}"
+# <=========================================================>
+#  [Functional] Usbmnt:
+# <=========================================================>
+#  Clean trash files older than 30 days
+# <=========================================================>
+clean_trash() {
+    for trash_dir in "$MOUNTPOINT"/.Trash-*; do
+        [ -d "$trash_dir" ] || continue
+        # Remove old trashed items
+        find "${trash_dir}/files" -mindepth 1 -maxdepth 1 -mtime +30 -print0 | while IFS= read -r -d '' file; do
+            rm -fr "$file"
+            rm -f "${trash_dir}/info/$(basename "$file").trashinfo" 2> /dev/null
+        done
+        # Remove trash if empty
+        if [ -z "$(ls -A "${trash_dir}/files" 2>/dev/null)" ]; then
+            rm -fr "$trash_dir"
+        fi
+    done
+}
+# <=========================================================>
+#  [Sequential] Usbmnt:
+# <=========================================================>
+#  Redirect all output to systemd-cat for journaling
+# <=========================================================>
+exec > >(systemd-cat -t usbmnt) 2>&1
+# <=========================================================>
+#  Abort if script is run as root
+# <=========================================================>
+if [[ "$EUID" -eq 0 ]]; then
+    output "This script must not be run as root. Aborting." RED
+    _exit 1
+fi
+# <=========================================================>
+#  Check if event was passed
+# <=========================================================>
+[ -n "$EVENT" ] || _exit 0
+# <=========================================================>
+#  Log received event to journalctl
+# <=========================================================>
+msg="[$(date '+%Y-%m-%d %H:%M:%S')] <${EVENT}>"
+[ -n "$FSLABEL" ] && msg+=" for <${FSLABEL}>"
+[ -n "$MOUNTPOINT" ] && msg+=" at <${MOUNTPOINT}>"
+output "$msg" BLUE
+# <=========================================================>
+#  Make sounds for device added and device removed events
+# <=========================================================>
+case "$EVENT" in
+    device_added) sound "device-added"; _exit 0;;
+    device_removed) sound "device-removed"; _exit 0;;
+esac
+# <=========================================================>
+#  Check if filesystem label was passed
+# <=========================================================>
+[ -n "$FSLABEL" ] || _exit 0
+# <=========================================================>
+#  Make tracking directory for storing temporal target files
+# <=========================================================>
+mkdir -p "$TRACKDIR"
+# <=========================================================>
+#  Launch or stop synchronization jobs for each found target
+# <=========================================================>
+case "$EVENT" in
+    device_mounted)
+        > "$trackfile"
+        shopt -s nullglob
+        [ -n "$MOUNTPOINT" ] || _exit 0
+        clean_trash
+        for target in "$MOUNTPOINT/"*.target; do
+            esc="$(systemd-escape --path "$target")"
+            systemctl --user start --no-block "usyncb@${esc}.service"
+            systemctl --user start --no-block "usyncbd@${esc}.service"
+            echo "$esc" >> "$trackfile"
+        done
+        ;;
+    device_unmounted)
+        if [[ -f "$trackfile" ]]; then
+            while IFS= read -r esc; do
+                systemctl --user stop --no-block "usyncbd@${esc}.service" || true
+                systemctl --user stop --no-block "usyncb@${esc}.service" || true
+            done < "$trackfile"
+            rm -f "$trackfile"
+        fi
+        ;;
+esac
+# <=========================================================>
+_exit 0
+# <=========================================================>

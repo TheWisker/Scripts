@@ -1,0 +1,75 @@
+#!/bin/bash
+# <=============================================================>
+
+#   ███████╗ █████╗ ██╗██╗     ███████╗ █████╗ ███████╗███████╗
+#   ██╔════╝██╔══██╗██║██║     ██╔════╝██╔══██╗██╔════╝██╔════╝
+#   █████╗  ███████║██║██║     ███████╗███████║█████╗  █████╗
+#   ██╔══╝  ██╔══██║██║██║     ╚════██║██╔══██║██╔══╝  ██╔══╝
+#   ██║     ██║  ██║██║███████╗███████║██║  ██║██║     ███████╗
+#   ╚═╝     ╚═╝  ╚═╝╚═╝╚══════╝╚══════╝╚═╝  ╚═╝╚═╝     ╚══════╝
+
+# <=============================================================>
+#                     @Author: TheWisker
+# <=============================================================>
+#   Checks and reports automated BTRFS boot failsafe rollbacks
+# <=============================================================>
+#  [Imports] Input/Output & Utils:
+# <=============================================================>
+source "$(dirname "$0")/../lib/inout"
+source "$(dirname "$0")/../lib/utils"
+# <=============================================================>
+#  [Variables] Title & Lockfile:
+# <=============================================================>
+TITLE='
+███████╗ █████╗ ██╗██╗     ███████╗ █████╗ ███████╗███████╗
+██╔════╝██╔══██╗██║██║     ██╔════╝██╔══██╗██╔════╝██╔════╝
+█████╗  ███████║██║██║     ███████╗███████║█████╗  █████╗
+██╔══╝  ██╔══██║██║██║     ╚════██║██╔══██║██╔══╝  ██╔══╝
+██║     ██║  ██║██║███████╗███████║██║  ██║██║     ███████╗
+╚═╝     ╚═╝  ╚═╝╚═╝╚══════╝╚══════╝╚═╝  ╚═╝╚═╝     ╚══════╝'
+# <=============================================================>
+LOCKFILE='/var/init-failsafe.lock'
+# <=============================================================>
+#  [Sequential] Failsafe-Check:
+# <=============================================================>
+#  Check if rollback lockfile exists
+# <=============================================================>
+if [ ! -f "${LOCKFILE}" ]; then
+    # Silently exit or show clean state if run interactively in terminal
+    if [ -t 1 ]; then
+        output "${TITLE}" PURPLE
+        output 'System boot clean -> No rollback lockfile detected.' GREEN
+    fi
+    _exit 0
+fi
+# <=============================================================>
+#  Source variables directly from POSIX lockfile
+# <=============================================================>
+source "${LOCKFILE}"
+# <=============================================================>
+#  Print interactive terminal report
+# <=============================================================>
+output "${TITLE}" PURPLE
+output "$(center_text "SYSTEM ROLLBACK EXECUTED" "$(get_max_length "$TITLE")")" RED
+# <=============================================================>
+output 'Rollback Details:' PURPLE
+output "> Date:              ${FAILSAFE_DATE:-Unknown}" CYAN !
+output "> Restored From:     ${FAILSAFE_RESTORED_FROM:-Unknown}" GREEN !
+output "> Broken Subvolume:  ${FAILSAFE_BROKEN_SUBVOLUME:-Unknown}" RED !
+output "> Root Device:       ${FAILSAFE_ROOT_DEVICE:-Unknown}" BLUE !
+output "> Message:           ${FAILSAFE_MESSAGE:-No message provided.}" WHITE
+# <=============================================================>
+#  Send summarized desktop notification
+# <=============================================================>
+notify 'Stellarch Failsafe' 'dialog-warning' 'System Rollback Executed' "Restored from: ${FAILSAFE_RESTORED_FROM:-Unknown}\nBroken root isolated for debugging."
+# <=============================================================>
+#  Remove lockfile without sudo
+# <=============================================================>
+if rm -f "${LOCKFILE}" 2>/dev/null; then
+    output "Lockfile removed successfully." GREEN
+else
+    output "Failed to remove lockfile! Check permissions." RED
+fi
+# <=============================================================>
+_exit 0
+# <=============================================================>

@@ -1,0 +1,216 @@
+#!/bin/bash
+# <==============================================================>
+
+#   ██╗   ██╗████████╗   ███╗   ███╗██╗   ██╗███████╗██╗██╗  ██╗
+#   ╚██╗ ██╔╝╚══██╔══╝   ████╗ ████║██║   ██║██╔════╝██║██║ ██╔╝
+#    ╚████╔╝    ██║█████╗██╔████╔██║██║   ██║███████╗██║█████╔╝
+#     ╚██╔╝     ██║╚════╝██║╚██╔╝██║██║   ██║╚════██║██║██╔═██╗
+#      ██║      ██║      ██║ ╚═╝ ██║╚██████╔╝███████║██║██║  ██╗
+#      ╚═╝      ╚═╝      ╚═╝     ╚═╝ ╚═════╝ ╚══════╝╚═╝╚═╝  ╚═╝
+
+# <==============================================================>
+#                       @Author: TheWisker
+# <==============================================================>
+#             Script for downloading music playlists
+# <==============================================================>
+#  [Imports] Input/Output & Utils:
+# <==============================================================>
+source "$(dirname "${BASH_SOURCE[0]}")/../lib/inout"
+source "$(dirname "${BASH_SOURCE[0]}")/../lib/utils"
+# <==============================================================>
+#  [Variables] Title:
+# <==============================================================>
+TITLE="
+██╗   ██╗████████╗   ███╗   ███╗██╗   ██╗███████╗██╗██╗  ██╗
+╚██╗ ██╔╝╚══██╔══╝   ████╗ ████║██║   ██║██╔════╝██║██║ ██╔╝
+ ╚████╔╝    ██║█████╗██╔████╔██║██║   ██║███████╗██║█████╔╝
+  ╚██╔╝     ██║╚════╝██║╚██╔╝██║██║   ██║╚════██║██║██╔═██╗
+   ██║      ██║      ██║ ╚═╝ ██║╚██████╔╝███████║██║██║  ██╗
+   ╚═╝      ╚═╝      ╚═╝     ╚═╝ ╚═════╝ ╚══════╝╚═╝╚═╝  ╚═╝"
+# <==============================================================>
+#  Execute download operation using yt-dlp
+# <==============================================================>
+# --ignore-config: Don't load any more configuration files except those given to --config-locations.
+# --no-abort-on-error: Continue with next video on download errors.
+# --color always: Always emit color codes in output.
+# <==============================================================>
+# --yes-playlist: Download the playlist, if the URL refers to a video and a playlist.
+# --download-archive FILE: Download only videos not listed in the archive file. Record the IDs of all downloaded videos in it.
+# --part: Use .part files instead of writing directly into output file.
+# <==============================================================>
+# --retries N: Number of retries.
+# --fragment-retries N: Number of retries for a fragment.
+# --retry-sleep [TYPE:]EXPR: Time to sleep between retries in seconds (optionally) prefixed by the type of retry (http (default), fragment, file_access, extractor) to apply the sleep to. EXPR can be a number, linear=START[:END[:STEP=1]] or exp=START[:END[:BASE=2]].
+# <==============================================================>
+# --buffer-size S: Size of download buffer.
+# --concurrent-fragments N: Number of fragments of a dash/hlsnative video that should be downloaded concurrently.
+# --no-keep-fragments: Delete downloaded fragments after downloading is finished.
+# --no-lazy-playlist: Process videos in the playlist only after the entire playlist is parsed.
+# --continue: Resume partially downloaded files/fragments.
+# <==============================================================>
+# --cookies FILE: Netscape formatted file to read cookies from and dump cookie jar in.
+# --cookies-from-browser BROWSER: The name of the browser to load cookies from.
+# <==============================================================>
+# --no-windows-filenames: Sanitize filenames only minimally
+# --progress: Show progress bar, even if in quiet mode.
+# --extract-audio: Convert video files to audio-only files.
+# --audio-format FORMAT: Format to convert the audio to.
+# --audio-quality N: Specify ffmpeg audio quality to use. 0 (best) to 10 (worst).
+# <==============================================================>
+# --embed-subs: Embed subtitles.
+# --embed-metadata: Embed metadata.
+# --embed-thumbnail: Embed thumbnail.
+# --embed-chapters: Add chapter markers to the file.
+# --embed-info-json: Embed the infojson as an attachment to the files.
+# <==============================================================>
+# --paths [TYPES:]TEMPLATE: The paths where the files should be downloaded. Additionally, you can also provide "home" (default) and "temp" paths. All intermediary files are first downloaded to the temp path and then the final files are moved over to the home path after download is finished.
+# --output [TYPES:]TEMPLATE: Output filename template.
+# <==============================================================>
+download() {
+	local outdir="$1" tempdir="$2" format="$3" cookies="$4" noconfirm="$5"
+    shift 5 && local playlists=("${@}")
+	# Output starting message
+	output "Starting download operation..." PURPLE
+	# Output operation paramenters
+	output "Parameters:" CYAN
+	output "> OUTDIR: ${outdir}$([ -d "$outdir" ] || echo ' (created)')" CYAN !
+	output "> TEMPDIR: ${tempdir}$([ -d "$tempdir" ] || echo ' (created)')" CYAN !
+	output "> FORMAT: ${format}" CYAN !
+	output "> COOKIES: ${cookies}" CYAN !
+	output "> PLAYLISTS: ${playlists[*]}" CYAN
+	# Create dirs if needed
+	mkdir -p "${outdir}" || return 1
+	mkdir -p "${tempdir}" || return 1
+    # Setup cleanup trap
+    trap 'rm -fr "$tempdir"' EXIT
+	# Ask for permission
+	[ "$noconfirm" = false ] && pause
+    # Count files before
+    local count_before="$(find "$outdir" -type f -name "*.${format}" 2>/dev/null | wc -l)"
+	# Start the downloads
+	if ! yt-dlp --ignore-config --no-abort-on-error --color always \
+	--yes-playlist --download-archive "${outdir}/.archive" --part \
+	--retries 16 --fragment-retries 16 --retry-sleep exp=1:8 \
+	--buffer-size 16K --concurrent-fragments 8 --no-keep-fragments --no-lazy-playlist --continue \
+	--no-windows-filenames --progress --extract-audio --audio-format $format --audio-quality 0 \
+	--embed-subs --embed-metadata --embed-thumbnail --embed-chapters --embed-info-json --cookies-from-browser $cookies \
+	--paths home:"$outdir" --paths temp:"$tempdir" --output "%(playlist)s/%(artist&%(artist)s - |)s%(track|title)s.%(ext)s" \
+	"${playlists[@]}"; then
+		# Warn user of failure
+		output "Download failed -> Aborting..." RED
+        notify "Yt-Musik" "audio-x-generic" "Download Failed" "Playlist download failed!"
+		pause
+		# On failure
+		return 1
+	fi
+    # Count files after
+    local count_after="$(find "$outdir" -type f -name "*.${format}" 2>/dev/null | wc -l)"
+	# Warn user of success
+	output "Download completed successfully!" GREEN
+	# Report number of songs downloaded
+    local songs=$((count_after - count_before))
+    if [ "$songs" -eq 0 ]; then
+        output "No new songs downloaded!" YELLOW
+        notify "Yt-Musik" "audio-x-generic" "Download Finished" "No new songs downloaded."
+    else
+        output "${songs} songs downloaded!" GREEN
+        notify "Yt-Musik" "audio-x-generic" "Download Finished" "Downloaded ${songs} new songs."
+    fi
+	pause
+	# On success
+	return 0
+}
+# <==============================================================>
+#  [Sequential] Yt-Musik:
+# <==============================================================>
+#  Run this part only if script is executed, not sourced
+# <==============================================================>
+if [[ "${BASH_SOURCE[0]}" == "${0}" ]]; then
+# <==============================================================>
+#  Print title
+# <==============================================================>
+output "$TITLE" PURPLE
+# <==============================================================>
+#  Check dependencies
+# <==============================================================>
+check_packages "yt-dlp" "ffmpeg" "mutagen-inspect"
+# <==============================================================>
+#  Arguments validity flag
+# <==============================================================>
+xargs_valid=true
+# <==============================================================>
+#  Initialize playlists variable
+# <==============================================================>
+[ -n "$PLAYLISTS" ] || declare -a PLAYLISTS
+# <==============================================================>
+#  Parse the script arguments
+# <==============================================================>
+for opt in "${@}"; do
+	# Switch on each parameter
+	case "$opt" in
+		--outdir=*)
+			# Check if its already set
+			[ -z "$OUTDIR" ] || { output "\$OUTDIR is already set!" RED; _exit 1; }
+			# Set the variable
+			OUTDIR=${opt#--outdir=}
+			;;
+		--tempdir=*)
+			# Check if its already set
+			[ -z "$TEMPDIR" ] || { output "\$TEMPDIR is already set!" RED; _exit 1; }
+			# Set the variable
+			TEMPDIR=${opt#--tempdir=}
+			;;
+		--format=*)
+			# Check if its already set
+			[ -z "$FORMAT" ] || { output "\$FORMAT is already set!" RED; _exit 1; }
+			# Set the variable
+			FORMAT=${opt#--format=}
+			;;
+		--noconfirm)
+			# Check if its already set
+			[ -z "$NOCONFIRM" ] || { output "\$NOCONFIRM is already set!" RED; _exit 1; }
+			# Set the variable
+			NOCONFIRM=true
+			;;
+		--playlist=*)
+			# Append to the variable
+			PLAYLISTS+=(${opt#--playlist=})
+			;;
+		--browser-cookies=*)
+			# Check if its already set
+			[ -z "$COOKIES" ] || { output "\$COOKIES is already set!" RED; _exit 1; }
+			# Set the variable
+			COOKIES=${opt#--browser-cookies=}
+			;;
+		*)
+			# Warn user of unrecognized argument
+			output "\$Unrecognized argument '${opt}'!" YELLOW
+			# Change validity flag
+			xargs_valid=false
+			;;
+	esac
+done
+# <==============================================================>
+#  Check arguments validity
+# <==============================================================>
+[ "$xargs_valid" = true ] || { output "Invalid arguments provided -> Aborting..." RED; _exit 1; }
+# <==============================================================>
+#  Check if playlists were provided, if not ask interactively
+# <==============================================================>
+if [ ${#PLAYLISTS[@]} -eq 0 ]; then
+    input url "Enter Playlist URL: " BLUE
+    if [ -n "$url" ]; then
+        PLAYLISTS+=("$url")
+    else
+        output "No playlist provided -> Aborting..." RED; _exit 1
+    fi
+fi
+# <==============================================================>
+#  Execute the download operation
+# <==============================================================>
+download "${OUTDIR:-~/Music/Shared}" "${TEMPDIR:-/tmp/yt-musik}" "${FORMAT:-opus}" "${COOKIES:-firefox}" "${NOCONFIRM:-false}" "${PLAYLISTS[@]}" || _exit 1
+# <==============================================================>
+_exit 0
+# <==============================================================>
+fi
+# <==============================================================>

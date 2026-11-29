@@ -1,0 +1,87 @@
+#!/bin/bash
+# <======================================================>
+
+#   ██╗   ██╗███████╗██╗   ██╗███╗   ██╗ ██████╗██████╗
+#   ██║   ██║██╔════╝╚██╗ ██╔╝████╗  ██║██╔════╝██╔══██╗
+#   ██║   ██║███████╗ ╚████╔╝ ██╔██╗ ██║██║     ██████╔╝
+#   ██║   ██║╚════██║  ╚██╔╝  ██║╚██╗██║██║     ██╔══██╗
+#   ╚██████╔╝███████║   ██║   ██║ ╚████║╚██████╗██████╔╝
+#    ╚═════╝ ╚══════╝   ╚═╝   ╚═╝  ╚═══╝ ╚═════╝╚═════╝
+
+# <======================================================>
+#                   @Author: TheWisker
+# <======================================================>
+#        Script to synchronize a USB using Unison
+# <======================================================>
+#  [Imports] Input/Output & Utils:
+# <======================================================>
+source "$(dirname "${BASH_SOURCE[0]}")/../lib/inout"
+source "$(dirname "${BASH_SOURCE[0]}")/../lib/utils"
+# <======================================================>
+#  [Variables] Arguments, Target Name and Fs Label
+# <======================================================>
+MODE="$1"
+TARGET="$2"
+TGTNAME="$(basename -- "$TARGET" .target)"
+FSLABEL="$(basename -- "$(dirname -- "$TARGET")")"
+# <======================================================>
+#  [Functional] Usyncb:
+# <======================================================>
+#  Get the value of a key for the current target
+# <======================================================>
+get_key() {
+    local key="$1" line value
+    # Enable extended globbing
+    shopt -s extglob
+    # Locate line
+    line="$(grep -E "^${key}[[:space:]]*=" "$TARGET" | head -n1)" || return 1
+    # Get value from line
+    value="${line#*=}"
+    # Remove leading spaces
+    value="${value##+([ 	])}"
+    # Remove trailing spaces
+    value="${value%%+([ 	])}"
+    # Check if we got any value
+    [[ -n "$value" ]] || return 1
+    # Return value
+    echo "$value"
+    return 0
+}
+# <======================================================>
+#  [Sequential] Usyncb:
+# <======================================================>
+#  Change to the Target directory
+# <======================================================>
+#  This is required as sometimes paths in the target are
+#  relative to it and Unison understands relative paths
+#  relative to its running directory, so we normalize
+# <======================================================>
+cd "$(dirname -- "$TARGET")" || { output "Could not change to target directory!" RED; _exit 1; }
+# <======================================================>
+#  Check in which mode usyncb is being run
+# <======================================================>
+case "$MODE" in
+    once)
+        # Execute oneshot synchronization
+        unison -batch -retry 5 -maxthreads $(nproc) "$TARGET"
+        # Notify error status
+        case "$?" in
+            0|1)
+                notify "USB Syncb" "drive-optical" "Sync for ${FSLABEL}:${TGTNAME}" "Synchronization was successful!"
+                _exit 0
+                ;;
+            *)
+                notify "USB Syncb" "drive-optical" "Sync for ${FSLABEL}:${TGTNAME}" "Synchronization was a failure!"
+                _exit 1
+                ;;
+        esac
+        ;;
+    daemon)
+        # Execute daemon synchronization if configured in target
+        if [ "$(get_key "script_watch")" == "true" ]; then
+            exec unison -batch -repeat watch+600 -retry 3 -maxthreads 2 "$TARGET"
+        fi
+        _exit 0
+        ;;
+esac
+# <======================================================>

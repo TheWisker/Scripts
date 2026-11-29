@@ -1,0 +1,1024 @@
+#!/bin/bash
+# <======================================================>
+
+#   ███████╗██╗   ██╗███████╗ █████╗ ██████╗ ███╗   ███╗
+#   ██╔════╝╚██╗ ██╔╝██╔════╝██╔══██╗██╔══██╗████╗ ████║
+#   ███████╗ ╚████╔╝ ███████╗███████║██║  ██║██╔████╔██║
+#   ╚════██║  ╚██╔╝  ╚════██║██╔══██║██║  ██║██║╚██╔╝██║
+#   ███████║   ██║   ███████║██║  ██║██████╔╝██║ ╚═╝ ██║
+#   ╚══════╝   ╚═╝   ╚══════╝╚═╝  ╚═╝╚═════╝ ╚═╝     ╚═╝
+
+# <======================================================>
+#                   @Author: TheWisker
+# <======================================================>
+#       Script for managing Arch linux and Systemd
+# <======================================================>
+#  [Imports] Input/Output & Utils:
+# <======================================================>
+source "$(dirname "${BASH_SOURCE[0]}")/../lib/inout"
+source "$(dirname "${BASH_SOURCE[0]}")/../lib/utils"
+# <======================================================>
+#  [Variables] Title & SubTitle:
+# <======================================================>
+TITLE="
+███████╗██╗   ██╗███████╗ █████╗ ██████╗ ███╗   ███╗
+██╔════╝╚██╗ ██╔╝██╔════╝██╔══██╗██╔══██╗████╗ ████║
+███████╗ ╚████╔╝ ███████╗███████║██║  ██║██╔████╔██║
+╚════██║  ╚██╔╝  ╚════██║██╔══██║██║  ██║██║╚██╔╝██║
+███████║   ██║   ███████║██║  ██║██████╔╝██║ ╚═╝ ██║
+╚══════╝   ╚═╝   ╚══════╝╚═╝  ╚═╝╚═════╝ ╚═╝     ╚═╝"
+# <======================================================>
+SUBTITLE="<< Stellarch-linux Administration Script >>"
+# <======================================================>
+#  Section Titles & SubTitles
+# <======================================================>
+#  Used: https://patorjk.com/software/taag/#p=display&f=ANSI+Shadow
+# <======================================================>
+declare -A STITLES SSUBTITLES SOPTIONS
+# <======================================================>
+STITLES[0]="
+███████╗██╗   ██╗███████╗██╗███╗   ██╗███████╗ ██████╗
+██╔════╝╚██╗ ██╔╝██╔════╝██║████╗  ██║██╔════╝██╔═══██╗
+███████╗ ╚████╔╝ ███████╗██║██╔██╗ ██║█████╗  ██║   ██║
+╚════██║  ╚██╔╝  ╚════██║██║██║╚██╗██║██╔══╝  ██║   ██║
+███████║   ██║   ███████║██║██║ ╚████║██║     ╚██████╔╝
+╚══════╝   ╚═╝   ╚══════╝╚═╝╚═╝  ╚═══╝╚═╝      ╚═════╝"
+# <======================================================>
+SSUBTITLES[0]="<< System Information SubMenu >>"
+# <======================================================>
+SOPTIONS[0]="System Information"
+# <======================================================>
+STITLES[1]="
+██████╗ ██╗  ██╗ ██████╗ ███╗   ███╗ ██████╗ ██████╗
+██╔══██╗██║ ██╔╝██╔════╝ ████╗ ████║██╔════╝ ██╔══██╗
+██████╔╝█████╔╝ ██║  ███╗██╔████╔██║██║  ███╗██████╔╝
+██╔═══╝ ██╔═██╗ ██║   ██║██║╚██╔╝██║██║   ██║██╔══██╗
+██║     ██║  ██╗╚██████╔╝██║ ╚═╝ ██║╚██████╔╝██║  ██║
+╚═╝     ╚═╝  ╚═╝ ╚═════╝ ╚═╝     ╚═╝ ╚═════╝ ╚═╝  ╚═╝"
+# <======================================================>
+SSUBTITLES[1]="<< Package Management SubMenu >>"
+# <======================================================>
+SOPTIONS[1]="Package Management"
+# <======================================================>
+STITLES[2]="
+███████╗██████╗ ██╗   ██╗   ██╗   ██████╗ ███████╗
+██╔════╝██╔══██╗██║   ██║   ██║   ██╔══██╗██╔════╝
+███████╗██████╔╝██║   ██║████████╗██████╔╝███████╗
+╚════██║██╔══██╗╚██╗ ██╔╝██╔═██╔═╝██╔═══╝ ╚════██║
+███████║██║  ██║ ╚████╔╝ ██████║  ██║     ███████║
+╚══════╝╚═╝  ╚═╝  ╚═══╝  ╚═════╝  ╚═╝     ╚══════╝"
+# <======================================================>
+SSUBTITLES[2]="<< Services & Processes SubMenu >>"
+# <======================================================>
+SOPTIONS[2]="Services & Processes"
+# <======================================================>
+STITLES[3]="
+███████╗████████╗ ██████╗    ██╗   ███████╗███████╗
+██╔════╝╚══██╔══╝██╔════╝    ██║   ██╔════╝██╔════╝
+███████╗   ██║   ██║  ███╗████████╗█████╗  ███████╗
+╚════██║   ██║   ██║   ██║██╔═██╔═╝██╔══╝  ╚════██║
+███████║   ██║   ╚██████╔╝██████║  ██║     ███████║
+╚══════╝   ╚═╝    ╚═════╝ ╚═════╝  ╚═╝     ╚══════╝"
+# <======================================================>
+SSUBTITLES[3]="<< Storage & Filesystems SubMenu >>"
+# <======================================================>
+SOPTIONS[3]="Storage & Filesystems"
+# <======================================================>
+STITLES[4]="
+███╗   ██╗███████╗████████╗██╗   ██████╗ ████████╗
+████╗  ██║██╔════╝╚══██╔══╝██║   ██╔══██╗╚══██╔══╝
+██╔██╗ ██║█████╗     ██║████████╗██████╔╝   ██║
+██║╚██╗██║██╔══╝     ██║██╔═██╔═╝██╔══██╗   ██║
+██║ ╚████║███████╗   ██║██████║  ██████╔╝   ██║
+╚═╝  ╚═══╝╚══════╝   ╚═╝╚═════╝  ╚═════╝    ╚═╝"
+# <======================================================>
+SSUBTITLES[4]="<< Network & Bluetooth SubMenu >>"
+# <======================================================>
+SOPTIONS[4]="Networking & Bluetooth"
+# <======================================================>
+STITLES[5]="
+██╗      ██████╗  ██████╗ ███╗   ███╗ ██████╗ ██████╗
+██║     ██╔═══██╗██╔════╝ ████╗ ████║██╔════╝ ██╔══██╗
+██║     ██║   ██║██║  ███╗██╔████╔██║██║  ███╗██████╔╝
+██║     ██║   ██║██║   ██║██║╚██╔╝██║██║   ██║██╔══██╗
+███████╗╚██████╔╝╚██████╔╝██║ ╚═╝ ██║╚██████╔╝██║  ██║
+╚══════╝ ╚═════╝  ╚═════╝ ╚═╝     ╚═╝ ╚═════╝ ╚═╝  ╚═╝"
+# <======================================================>
+SSUBTITLES[5]="<< Logs & Monitoring SubMenu >>"
+# <======================================================>
+SOPTIONS[5]="Logs & Monitoring"
+# <======================================================>
+STITLES[6]="
+██████╗  ██████╗  ██████╗ ████████╗███████╗██╗
+██╔══██╗██╔═══██╗██╔═══██╗╚══██╔══╝██╔════╝██║
+██████╔╝██║   ██║██║   ██║   ██║   █████╗  ██║
+██╔══██╗██║   ██║██║   ██║   ██║   ██╔══╝  ██║
+██████╔╝╚██████╔╝╚██████╔╝   ██║   ██║     ██║
+╚═════╝  ╚═════╝  ╚═════╝    ╚═╝   ╚═╝     ╚═╝"
+# <======================================================>
+SSUBTITLES[6]="<< Boot & UEFI SubMenu >>"
+# <======================================================>
+SOPTIONS[6]="Boot & UEFI"
+# <======================================================>
+STITLES[7]="
+██╗  ██╗ ██╗ ██╗███████╗██████╗ ██╗   ██╗
+╚██╗██╔╝███║███║██╔════╝██╔══██╗██║   ██║
+ ╚███╔╝ ╚██║╚██║███████╗██████╔╝██║   ██║
+ ██╔██╗  ██║ ██║╚════██║██╔══██╗╚██╗ ██╔╝
+██╔╝ ██╗ ██║ ██║███████║██║  ██║ ╚████╔╝
+╚═╝  ╚═╝ ╚═╝ ╚═╝╚══════╝╚═╝  ╚═╝  ╚═══╝"
+# <======================================================>
+SSUBTITLES[7]="<< X11 Server SubMenu >>"
+# <======================================================>
+SOPTIONS[7]="X11 Server"
+# <======================================================>
+STITLES[8]="
+██╗  ██╗███████╗██████╗ ██╗  ██╗██████╗ ███████╗
+██║ ██╔╝██╔════╝██╔══██╗██║ ██╔╝██╔══██╗██╔════╝
+█████╔╝ █████╗  ██████╔╝█████╔╝ ██████╔╝███████╗
+██╔═██╗ ██╔══╝  ██╔══██╗██╔═██╗ ██╔══██╗╚════██║
+██║  ██╗███████╗██║  ██║██║  ██╗██████╔╝███████║
+╚═╝  ╚═╝╚══════╝╚═╝  ╚═╝╚═╝  ╚═╝╚═════╝ ╚══════╝"
+# <======================================================>
+SSUBTITLES[8]="<< Kernel Knobs SubMenu >>"
+# <======================================================>
+SOPTIONS[8]="Kernel Knobs"
+# <======================================================>
+STITLES[9]="
+███╗   ███╗██╗███████╗ ██████╗ ██████╗███████╗
+████╗ ████║██║██╔════╝██╔════╝██╔════╝╚══███╔╝
+██╔████╔██║██║███████╗██║     ██║       ███╔╝
+██║╚██╔╝██║██║╚════██║██║     ██║      ███╔╝
+██║ ╚═╝ ██║██║███████║╚██████╗╚██████╗███████╗
+╚═╝     ╚═╝╚═╝╚══════╝ ╚═════╝ ╚═════╝╚══════╝"
+# <======================================================>
+SSUBTITLES[9]="<< Miscellaneous SubMenu >>"
+# <======================================================>
+SOPTIONS[9]="Miscellaneous"
+# <======================================================>
+#  Command Type Representations
+# <======================================================>
+declare -A TYPE_REPRS
+# <======================================================>
+TYPE_REPRS['active']="A"
+TYPE_REPRS['informative']="I"
+# <======================================================>
+#  Cache Vars
+# <======================================================>
+RETURN=""
+PREFIX=""
+SUFFIX=""
+# <======================================================>
+#  [Functional] Sysadm:
+# <======================================================>
+#  Get the whole text of a section by index
+# <======================================================>
+get_section() {
+    local number="$1"
+    # Extract section matching number with sed from this script
+    sed -n '/^# <<-#->> '"Section ${number}"'/,/^# <<-#->>/{//!p}' "$0"
+}
+# <======================================================>
+#  Get an entry from a section by name and index
+# <======================================================>
+get_entry() {
+    local section="$1" entry="$2" number="$3"
+    # Extract indexed entry using awk, select specific line using grep, select second part of entry (value) using cut, remove markers using sed, and clean whitespace
+    echo "$(echo "$section" | awk -v n="$number" 'BEGIN{blk=0}/^# <==/{blk++;next} blk==n' | grep "# <<#>> ${entry}" | cut -d ':' -f 2- | sed -e 's/# <<#>>$//' -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//')"
+}
+# <======================================================>
+#  Run a command, asking for placeholders
+# <======================================================>
+run_command() {
+    local section="$(get_section "$1")" number="$2"
+    local command="${PREFIX}$(get_entry "$section" 'Command' $number)${SUFFIX}" || return 1
+    local holder_opts holder_dyn_opts dyn_cmd opt seen
+    clear
+
+    # Loop trough each placeholder in the command
+    for holder in $(grep -oP '<<\K[^>]+(?=>>)' <<< "$command"); do
+
+        [ -z "$holder" ] && continue
+
+        # Get static placeholder options if defined
+        IFS=, holder_opts=($(get_entry "$section" "Placeholder Options <<${holder}>>" "$number"))
+
+        # Get dynamic placeholder command if defined
+        dyn_cmd="$(get_entry "$section" "Placeholder Command <<${holder}>>" "$number")"
+
+        # Evaluate dynamic command if present
+        if [ -n "$dyn_cmd" ]; then
+            # Evaluate command into array
+            mapfile -t holder_dyn_opts < <(eval "$dyn_cmd")
+            # Prepend dynamic options to static ones
+            holder_opts=("${holder_opts[@]}" "${holder_dyn_opts[@]}")
+        fi
+
+        # Remove duplicates preserving order
+        if [ "${#holder_opts[@]}" -gt 0 ]; then
+            local unique_opts=()
+            declare -A seen
+            for opt in "${holder_opts[@]}"; do
+                if [[ -z "${seen[$opt]}" ]]; then
+                    unique_opts+=("$opt")
+                    seen["$opt"]=1
+                fi
+            done
+            holder_opts=("${unique_opts[@]}")
+            unset seen
+        fi
+
+        # Check if any placeholder options defined
+        if [ "${#holder_opts[@]}" -gt 0 ]; then
+            # Check if we should use FZF
+            if [ "${#holder_opts[@]}" -gt 25 ] && command -v fzf &>/dev/null; then
+                # Loop until valid option selected
+                while true; do
+                    # Add Custom option to the list
+                    opt="$( \
+                        printf "%s\n" "[ Custom ]" "${holder_opts[@]}" | fzf \
+                        --ansi \
+                        --cycle \
+                        --height=50% \
+                        --color=dark \
+                        --smart-case \
+                        --padding 1,2 \
+                        --pointer=">" \
+                        --info=inline \
+                        --scroll-off 3 \
+                        --layout=reverse \
+                        --border=rounded \
+                        --ghost 'Search' \
+                        --input-label '<< Filter >>' \
+                        --border-label '<< SysAdm >>' \
+                        --prompt="Select <<${holder}>>: " \
+                        --color 'border:#555555,label:#dddddd' \
+                        --color 'list-border:#4b6e54,list-label:#a3d9a5' \
+                        --color 'input-border:#805555,input-label:#f4bbbb' \
+                        --color 'header-border:#4a76a8,header-label:#a1c4f0'
+                    )"
+
+                    # Check exit code
+                    [ $? -ne 0 ] && return 2
+
+                    # Handle Custom selection
+                    [ "$opt" == "[ Custom ]" ] && { clear; input opt "Enter value for <<${holder}>>: " BLUE; break; }
+
+                    # If selection valid, exit loop
+                    [ -n "$opt" ] && { clear; break; }
+                done
+            else
+                # Check if too many options and truncate
+                if [ "${#holder_opts[@]}" -gt 25 ]; then
+                    holder_opts=("${holder_opts[@]:0:25}")
+                fi
+
+                # Loop until valid option selected
+                while true; do
+                    local count=1
+
+                    output "Options available:" BLUE
+
+                    # Print all placeholder options
+                    for opt in "${holder_opts[@]}"; do
+                        output "> [${count}]> ${opt}" CYAN !
+                        ((count++))
+                    done
+
+                    output "\n> [_] Custom" CYAN
+
+                    output "> [0] Cancel" CYAN
+
+                    # Ask for option
+                    input opt "Option: " BLUE
+
+                    # Custom option selected
+                    [ "$opt" == "_" ] && { clear; input opt "Enter value for <<${holder}>>: " BLUE; break; }
+
+                    # Check if option is valid
+                    if [[ "$opt" =~ ^[0-9]+$ ]]; then
+                        [ "$opt" -gt 0 ] && [ "$opt" -le "$count" ] && { clear; break; }
+                        [ "$opt" -eq 0 ] && return 2;
+                    fi
+
+                    output "Invalid option '${opt}'!" YELLOW && pause
+
+                    clear
+                done
+
+                ((opt--)) # Array starts at 0
+                opt="${holder_opts[$opt]}"
+            fi
+        else
+            input opt "Enter value for <<${holder}>>: " BLUE
+        fi
+
+        # Substitute the placeholder in the command for the choosed option
+        command=${command/<<${holder}>>/$opt}
+    done
+
+    clear
+    output "Command: '${command}'" PURPLE
+
+    # Run command
+    eval "$command"
+    return 0
+}
+# <======================================================>
+#  Shows all commands from a section
+# <======================================================>
+show_commands() {
+    local count=1
+    local command type description
+    local section="$(get_section "$1")" || return 1
+
+    while true; do
+        # Extract command data
+        command="$(get_entry "$section" 'Command' $count)"
+        type="$(get_entry "$section" 'Type' $count)"
+        description="$(get_entry "$section" 'Description' $count)"
+
+        # Break when there are no more commands
+        [[ -z "$command" ]] && break
+
+        # Print command information
+        output "> ${COLORS[PURPLE]}[${count}] ${COLORS[CYAN]}Command:${COLORS[WHITE]} ${command}" CYAN !
+        output "Description: (${TYPE_REPRS[$type]}) ${description}." CYAN
+
+        # Increase command count
+        ((count++))
+    done
+
+    RETURN="$count"
+    return 0
+}
+# <======================================================>
+#  Asks for a command
+# <======================================================>
+ask_command() {
+    local count="$2" opt
+    local section="$(get_section "$1")" || return 1
+    PREFIX="" SUFFIX=""
+
+    while true; do
+        # Show FZF option if available
+        command -v fzf &>/dev/null && output "> [_] Fuzzy Finder" CYAN
+
+        output "Modifiers: <* (sudo), *_ (grep), *> (clipboard)" CYAN
+        # Read option
+        input opt "Option [<_>]: " BLUE
+
+        # Handle Fuzzy Finder option
+        if [[ "$opt" == "_" ]] && command -v fzf &>/dev/null; then
+            local fzf_list="" i=1
+            local cmd desc type
+
+            # Build list once
+            while true; do
+                cmd="$(get_entry "$section" 'Command' $i)"
+                [[ -z "$cmd" ]] && break
+                desc="$(get_entry "$section" 'Description' $i)"
+                type="$(get_entry "$section" 'Type' $i)"
+                # Format: "Index|[Type] Description (Command)" (Index hidden)
+                fzf_list+="${i}|[${TYPE_REPRS[$type]}] ${desc} (${cmd})"
+                fzf_list+=$'\n'
+                ((i++))
+            done
+
+            # State variables
+            local s_sudo=0 s_grep=0 s_clip=0
+            local header_str result key fzf_opt _
+
+            # Toggle loop
+            while true; do
+                # Construct dynamic header
+                header_str="^S ($( [ $s_sudo -eq 1 ] && "$(output 'ON' GREEN ! !)" || "$(output 'OFF' RED ! !)" )): Sudo Command"
+                header_str+=" | ^G ($( [ $s_grep -eq 1 ] && "$(output 'ON' GREEN ! !)" || "$(output 'OFF' RED ! !)" )): Grep Output"
+                header_str+=" | ^Y ($( [ $s_clip -eq 1 ] && "$(output 'ON' GREEN ! !)" || "$(output 'OFF' RED ! !)" )): Copy Output"
+
+                result="$( \
+                    echo "${fzf_list%$'\n'}" | fzf \
+                    --ansi \
+                    --cycle \
+                    --height=50% \
+                    --color=dark \
+                    --smart-case \
+                    --padding 1,2 \
+                    --pointer=">" \
+                    --info=inline \
+                    --scroll-off 3 \
+                    --with-nth=2.. \
+                    --layout=reverse \
+                    --border=rounded \
+                    --ghost 'Search' \
+                    --delimiter="\|" \
+                    --header="$header_str" \
+                    --prompt="Select Command: " \
+                    --input-label '<< Filter >>' \
+                    --border-label '<< SysAdm >>' \
+                    --expect=ctrl-s,ctrl-g,ctrl-y \
+                    --color 'border:#555555,label:#dddddd' \
+                    --color 'list-border:#4b6e54,list-label:#a3d9a5' \
+                    --color 'input-border:#805555,input-label:#f4bbbb' \
+                    --color 'header-border:#4a76a8,header-label:#a1c4f0'
+                )"
+
+                # Check exit code (130 is cancel/esc, 1 is error/empty)
+                [ $? -gt 0 ] && break
+
+                # Parse output
+                { read -r key; IFS='|' read -r fzf_opt _; } <<< "$result"
+
+                # Handle toggles
+                case "$key" in
+                    "ctrl-s") s_sudo=$((1 - s_sudo)); continue;;
+                    "ctrl-g") s_grep=$((1 - s_grep)); continue;;
+                    "ctrl-y") s_clip=$((1 - s_clip)); continue;;
+                esac
+
+                # Handle selection
+                if [ -n "$fzf_opt" ]; then
+                    opt="$fzf_opt"
+
+                    # Reset
+                    PREFIX=""
+                    SUFFIX=""
+
+                    # Apply modifiers
+                    [ $s_sudo -eq 1 ] && PREFIX="sudo ${PREFIX}"
+                    [ $s_grep -eq 1 ] && SUFFIX="${SUFFIX} | grep -i <<_pattern_>>"
+                    [ $s_clip -eq 1 ] && SUFFIX="${SUFFIX} | xclip -selection clipboard"
+
+                    clear
+                    # Break out of 2 loops
+                    break 2
+                fi
+            done
+            continue
+        fi
+
+        # Reset
+        PREFIX=""
+        SUFFIX=""
+
+        # Check for sudo prefix
+        if [[ $opt = \<* ]]; then
+            opt="${opt:1}"
+            PREFIX="sudo ${PREFIX}"
+        fi
+
+        # Check for grep suffix
+        if [[ $opt = *\_ ]]; then
+            opt="${opt::-1}"
+            SUFFIX="${SUFFIX} | grep -i <<_pattern_>>"
+        fi
+
+        # Check for clipboard suffix
+        if [[ $opt = *\> ]]; then
+            opt="${opt::-1}"
+            SUFFIX="${SUFFIX} | xclip -selection clipboard"
+        fi
+
+        # Check if option is valid
+        if [[ "$opt" =~ ^[0-9]+$ ]]; then
+            [ "$opt" -gt 0 ] && [ "$opt" -le "$count" ] && { clear; break; }
+            [ "$opt" -eq 0 ] && return 1;
+        fi
+
+        output "Invalid option '${opt}'!" YELLOW && pause
+    done
+
+    RETURN="${opt}"
+    return 0
+}
+# <======================================================>
+#  Runs a section, showing, asking and running commands
+# <======================================================>
+run_section() {
+    local section="$1"
+
+    clear
+    output "${STITLES[$section]}" PURPLE
+    output "$(center_text "${SSUBTITLES[$section]}" $(get_max_length "${STITLES[$section]}"))" PURPLE
+
+    show_commands "$section" || return 1
+    local count="$RETURN"
+
+    output "> [0] Back" CYAN
+
+    ask_command "$section" "$count" || return 1
+    local opt="$RETURN"
+
+    [ -z "$opt" ] && return 0
+
+    run_command "$section" "$opt"
+    local ret=$?
+    [ $ret -eq 2 ] && { run_section "$section"; return $?; }
+    [ $ret -ne 0 ] && return 1
+
+    return 0
+}
+# <======================================================>
+#  [Sequential] Sysadm:
+# <======================================================>
+#  Check dependencies
+# <======================================================>
+check_packages "fzf" "bat" "xclip" "sudo"
+# <======================================================>
+#  Main loop:
+# <======================================================>
+while true; do
+    clear
+    # Print title and description
+    output "$TITLE" PURPLE
+    output "$(center_text "$SUBTITLE" $(get_max_length "$TITLE"))" PURPLE
+    # Print menu
+    output "Options available:" BLUE
+    # Print options
+    for (( i=0; i<${#SOPTIONS[@]}; i++ )); do
+        output "> [$((i + 1))] ${SOPTIONS[$i]}" CYAN !
+    done
+    output "" CYAN !
+    output "> [0] Exit" CYAN
+    # Read option
+    input opt "Option: " BLUE
+    # Switch on option
+    case "$opt" in
+        0) break;;
+        ''|*[!0-9]*) output "Invalid option '${opt}'!" YELLOW && pause;;
+        *) run_section $((opt - 1)) && pause;;
+    esac
+    # Clear screen
+    clear
+done
+# <======================================================>
+_exit 0
+# <======================================================>
+#  Command Definitions
+# <======================================================>
+# <<-#->> Section 0 <<-#->>
+# <======================================================>
+# <<#>> Command: hostnamectl <<#>>
+# <<#>> Type: informative <<#>>
+# <<#>> Description: Show system hostname and chassis metadata <<#>>
+# <======================================================>
+# <<#>> Command: uname -a <<#>>
+# <<#>> Type: informative <<#>>
+# <<#>> Description: Show full kernel and system information <<#>>
+# <======================================================>
+# <<#>> Command: uname -r <<#>>
+# <<#>> Type: informative <<#>>
+# <<#>> Description: Show kernel release version <<#>>
+# <======================================================>
+# <<#>> Command: lspci -k <<#>>
+# <<#>> Type: informative <<#>>
+# <<#>> Description: List PCI devices and their kernel drivers <<#>>
+# <======================================================>
+# <<#>> Command: lsusb -v | bat <<#>>
+# <<#>> Type: informative <<#>>
+# <<#>> Description: List USB devices with verbose output <<#>>
+# <======================================================>
+# <<#>> Command: lscpu <<#>>
+# <<#>> Type: informative <<#>>
+# <<#>> Description: Display CPU architecture and capabilities <<#>>
+# <======================================================>
+# <<#>> Command: sensors <<#>>
+# <<#>> Type: informative <<#>>
+# <<#>> Description: Show hardware temperatures and voltages (lm_sensors) <<#>>
+# <======================================================>
+# <<#>> Command: fastfetch <<#>>
+# <<#>> Type: informative <<#>>
+# <<#>> Description: Display system summary with distribution logo <<#>>
+# <======================================================>
+# <<#>> Command: cat /etc/os-release <<#>>
+# <<#>> Type: informative <<#>>
+# <<#>> Description: Show operating system release details <<#>>
+# <======================================================>
+# <<#>> Command: uptime -p <<#>>
+# <<#>> Type: informative <<#>>
+# <<#>> Description: Show how long the system has been running <<#>>
+# <======================================================>
+# <<#>> Command: free -h <<#>>
+# <<#>> Type: informative <<#>>
+# <<#>> Description: Display amount of free and used memory <<#>>
+# <======================================================>
+# <<#>> Command: inxi -Fxz <<#>>
+# <<#>> Type: informative <<#>>
+# <<#>> Description: Show comprehensive system hardware and software info <<#>>
+# <======================================================>
+# <<-#->> Section 1 <<-#->>
+# <======================================================>
+# <<#>> Command: sudo fusion <<#>>
+# <<#>> Type: active <<#>>
+# <<#>> Description: Run the full Stellarch system update suite <<#>>
+# <======================================================>
+# <<#>> Command: paru -Syu <<#>>
+# <<#>> Type: active <<#>>
+# <<#>> Description: Upgrade system and AUR packages <<#>>
+# <======================================================>
+# <<#>> Command: sudo pacman -Syu <<#>>
+# <<#>> Type: active <<#>>
+# <<#>> Description: Upgrade official repository packages <<#>>
+# <======================================================>
+# <<#>> Command: pacman -Qqu <<#>>
+# <<#>> Type: informative <<#>>
+# <<#>> Description: List available package updates <<#>>
+# <======================================================>
+# <<#>> Command: pacman -Qent <<#>>
+# <<#>> Type: informative <<#>>
+# <<#>> Description: List explicitly installed native packages <<#>>
+# <======================================================>
+# <<#>> Command: pacman -Qdt <<#>>
+# <<#>> Type: informative <<#>>
+# <<#>> Description: List orphaned dependencies <<#>>
+# <======================================================>
+# <<#>> Command: pacman -Ss <<name>> <<#>>
+# <<#>> Type: informative <<#>>
+# <<#>> Description: Search for packages in the repositories <<#>>
+# <======================================================>
+# <<#>> Command: flatpak update -y <<#>>
+# <<#>> Type: active <<#>>
+# <<#>> Description: Update all Flatpak applications <<#>>
+# <======================================================>
+# <<#>> Command: sudo snap refresh <<#>>
+# <<#>> Type: active <<#>>
+# <<#>> Description: Refresh all Snap packages <<#>>
+# <======================================================>
+# <<#>> Command: pacman -Qi <<pkg>> <<#>>
+# <<#>> Type: informative <<#>>
+# <<#>> Description: Display information about an installed package <<#>>
+# <<#>> Placeholder Command <<pkg>>: pacman -Qeq <<#>>
+# <======================================================>
+# <<#>> Command: pacman -Ql <<pkg>> <<#>>
+# <<#>> Type: informative <<#>>
+# <<#>> Description: List files owned by a package <<#>>
+# <<#>> Placeholder Command <<pkg>>: pacman -Qeq <<#>>
+# <======================================================>
+# <<#>> Command: pacman -Qm <<#>>
+# <<#>> Type: informative <<#>>
+# <<#>> Description: List foreign (AUR/Custom) packages <<#>>
+# <======================================================>
+# <<#>> Command: paru -Sc <<#>>
+# <<#>> Type: active <<#>>
+# <<#>> Description: Clean the package cache (remove old versions) <<#>>
+# <======================================================>
+# <<#>> Command: expac -Ss '%n|%v' <<pkg>> | column -t -s'|' <<#>>
+# <<#>> Type: informative <<#>>
+# <<#>> Description: Search packages and display version table <<#>>
+# <======================================================>
+# <<#>> Command: pacman -Qlq <<pkg>> | xargs -r file <<#>>
+# <<#>> Type: informative <<#>>
+# <<#>> Description: Check file types of package contents (sanity check) <<#>>
+# <======================================================>
+# <<-#->> Section 2 <<-#->>
+# <======================================================>
+# <<#>> Command: btop <<#>>
+# <<#>> Type: informative <<#>>
+# <<#>> Description: Interactive resource monitor <<#>>
+# <======================================================>
+# <<#>> Command: systemd-analyze blame <<#>>
+# <<#>> Type: informative <<#>>
+# <<#>> Description: List running services ordered by initialization time <<#>>
+# <======================================================>
+# <<#>> Command: systemd-analyze critical-chain <<#>>
+# <<#>> Type: informative <<#>>
+# <<#>> Description: Show the time-critical chain of services at boot <<#>>
+# <======================================================>
+# <<#>> Command: systemctl list-units --failed <<#>>
+# <<#>> Type: informative <<#>>
+# <<#>> Description: List units that failed to start <<#>>
+# <======================================================>
+# <<#>> Command: systemctl list-units --type=<<type>> --state=<<state>> <<#>>
+# <<#>> Type: informative <<#>>
+# <<#>> Description: List systemd units filtered by type and state <<#>>
+# <<#>> Placeholder Options <<type>>: service,socket,target,device,mount,automount,swap,timer,path,slice,scope <<#>>
+# <<#>> Placeholder Options <<state>>: active,reloading,inactive,failed,activating,deactivating <<#>>
+# <======================================================>
+# <<#>> Command: systemctl status <<service>> --no-pager <<#>>
+# <<#>> Type: informative <<#>>
+# <<#>> Description: Show runtime status and logs for a service <<#>>
+# <<#>> Placeholder Command <<service>>: systemctl list-units --type=service --state=running,failed --no-legend --plain | awk '{print $1}' <<#>>
+# <<#>> Placeholder Options <<service>>: systemd-networkd,systemd-resolved,iwd,bluetooth,lightdm,docker <<#>>
+# <======================================================>
+# <<#>> Command: ps aux --sort=-%mem | head -n 15 <<#>>
+# <<#>> Type: informative <<#>>
+# <<#>> Description: Show top 15 processes by memory usage <<#>>
+# <======================================================>
+# <<#>> Command: ps aux --sort=-%cpu | head -n 15 <<#>>
+# <<#>> Type: informative <<#>>
+# <<#>> Description: Show top 15 processes by CPU usage <<#>>
+# <======================================================>
+# <<#>> Command: docker restart <<container>> <<#>>
+# <<#>> Type: active <<#>>
+# <<#>> Description: Restart a specific Docker container <<#>>
+# <<#>> Placeholder Command <<container>>: docker ps --format "{{.Names}}" <<#>>
+# <======================================================>
+# <<#>> Command: docker logs --tail 100 -f <<container>> <<#>>
+# <<#>> Type: informative <<#>>
+# <<#>> Description: Follow logs of a container <<#>>
+# <<#>> Placeholder Command <<container>>: docker ps -a --format "{{.Names}}" <<#>>
+# <======================================================>
+# <<#>> Command: docker exec -it <<container>> /bin/bash <<#>>
+# <<#>> Type: active <<#>>
+# <<#>> Description: Enter a container shell interactively <<#>>
+# <<#>> Placeholder Command <<container>>: docker ps --format "{{.Names}}" <<#>>
+# <======================================================>
+# <<-#->> Section 3 <<-#->>
+# <======================================================>
+# <<#>> Command: lsblk -o RM,VENDOR,NAME,FSTYPE,SCHED,LABEL,PARTLABEL,FSSIZE,FSUSE%,OWNER,PTTYPE,UUID,MOUNTPOINTS <<#>>
+# <<#>> Type: informative <<#>>
+# <<#>> Description: Detailed list of all block devices <<#>>
+# <======================================================>
+# <<#>> Command: sudo btrfs filesystem usage / <<#>>
+# <<#>> Type: informative <<#>>
+# <<#>> Description: Show Btrfs usage details for root <<#>>
+# <======================================================>
+# <<#>> Command: df -hT <<#>>
+# <<#>> Type: informative <<#>>
+# <<#>> Description: Report file system disk space usage <<#>>
+# <======================================================>
+# <<#>> Command: gdu <<path>> <<#>>
+# <<#>> Type: informative <<#>>
+# <<#>> Description: Interactive disk usage analyzer <<#>>
+# <<#>> Placeholder Options <<path>>: /,/home,/var,/mnt <<#>>
+# <======================================================>
+# <<#>> Command: findmnt -o TARGET,SOURCE,FSTYPE,OPTIONS <<#>>
+# <<#>> Type: informative <<#>>
+# <<#>> Description: List all mounted filesystems <<#>>
+# <======================================================>
+# <<#>> Command: sudo smartctl -a <<device>> <<#>>
+# <<#>> Type: informative <<#>>
+# <<#>> Description: Show SMART health status for a drive <<#>>
+# <<#>> Placeholder Command <<device>>: lsblk -dno PATH | grep -E '^/dev/(sd|nvme|vd)' <<#>>
+# <<#>> Placeholder Options <<device>>: /dev/sda,/dev/nvme0n1,/dev/sdb <<#>>
+# <======================================================>
+# <<#>> Command: btrfs filesystem df / <<#>>
+# <<#>> Type: informative <<#>>
+# <<#>> Description: Show Btrfs space usage information <<#>>
+# <======================================================>
+# <<#>> Command: sudo btrfs subvolume list -p --sort=path / <<#>>
+# <<#>> Type: informative <<#>>
+# <<#>> Description: List Btrfs subvolumes sorted by path <<#>>
+# <======================================================>
+# <<#>> Command: sudo btrfs subvolume snapshot <<source>> <<dest>> <<#>>
+# <<#>> Type: active <<#>>
+# <<#>> Description: Create a snapshot of a Btrfs subvolume <<#>>
+# <<#>> Placeholder Options <<source>>: /@,/home,/var <<#>>
+# <<#>> Placeholder Options <<dest>>: /@snapshot-<<date>>,/home/.snapshots/<<name>> <<#>>
+# <======================================================>
+# <<#>> Command: sudo btrfs subvolume delete -c <<subvol>> <<#>>
+# <<#>> Type: active <<#>>
+# <<#>> Description: Delete a Btrfs subvolume (ensure not mounted) <<#>>
+# <<#>> Placeholder Options <<subvol>>: /@snapshot-2025-01-01,/home/user/.snapshots/old <<#>>
+# <======================================================>
+# <<#>> Command: sudo btrfs scrub start <<mountpoint>> <<#>>
+# <<#>> Type: active <<#>>
+# <<#>> Description: Start data integrity check (scrub) on Btrfs <<#>>
+# <<#>> Placeholder Options <<mountpoint>>: /,/home,/var,/mnt <<#>>
+# <======================================================>
+# <<#>> Command: btrfs scrub status <<mountpoint>> <<#>>
+# <<#>> Type: informative <<#>>
+# <<#>> Description: Show status of running or finished scrub <<#>>
+# <<#>> Placeholder Options <<mountpoint>>: /,/home,/var,/mnt <<#>>
+# <======================================================>
+# <<#>> Command: sudo btrfs balance start <<mountpoint>> <<#>>
+# <<#>> Type: active <<#>>
+# <<#>> Description: Start Btrfs chunk rebalancing <<#>>
+# <<#>> Placeholder Options <<mountpoint>>: /,/mnt/data <<#>>
+# <======================================================>
+# <<#>> Command: sudo fsck.exfat -n <<device>> <<#>>
+# <<#>> Type: informative <<#>>
+# <<#>> Description: Check exFAT filesystem for errors (read-only) <<#>>
+# <<#>> Placeholder Command <<device>>: lsblk -lno PATH,FSTYPE | grep exfat | awk '{print $1}' <<#>>
+# <<#>> Placeholder Options <<device>>: /dev/sdb1,/dev/mmcblk0p1 <<#>>
+# <======================================================>
+# <<#>> Command: sudo fsck.exfat -r <<device>> <<#>>
+# <<#>> Type: active <<#>>
+# <<#>> Description: Repair exFAT filesystem interactively <<#>>
+# <<#>> Placeholder Command <<device>>: lsblk -lno PATH,FSTYPE | grep exfat | awk '{print $1}' <<#>>
+# <<#>> Placeholder Options <<device>>: /dev/sdb1,/dev/mmcblk0p1 <<#>>
+# <======================================================>
+# <<-#->> Section 4 <<-#->>
+# <======================================================>
+# <<#>> Command: bluetoothctl devices <<#>>
+# <<#>> Type: informative <<#>>
+# <<#>> Description: List available Bluetooth devices <<#>>
+# <======================================================>
+# <<#>> Command: sudo bandwhich -t <<#>>
+# <<#>> Type: informative <<#>>
+# <<#>> Description: Monitor network bandwidth usage by process <<#>>
+# <======================================================>
+# <<#>> Command: ip -br address <<#>>
+# <<#>> Type: informative <<#>>
+# <<#>> Description: Brief listing of network interfaces and IPs <<#>>
+# <======================================================>
+# <<#>> Command: ip route <<#>>
+# <<#>> Type: informative <<#>>
+# <<#>> Description: Show kernel routing table <<#>>
+# <======================================================>
+# <<#>> Command: networkctl list <<#>>
+# <<#>> Type: informative <<#>>
+# <<#>> Description: List systemd-networkd links <<#>>
+# <======================================================>
+# <<#>> Command: networkctl status <<#>>
+# <<#>> Type: informative <<#>>
+# <<#>> Description: Show link status and configuration <<#>>
+# <======================================================>
+# <<#>> Command: sudo networkctl renew <<ifname>> <<#>>
+# <<#>> Type: active <<#>>
+# <<#>> Description: Renew DHCP lease for an interface <<#>>
+# <<#>> Placeholder Command <<ifname>>: networkctl list --no-legend --no-pager | awk '{print $2}' <<#>>
+# <<#>> Placeholder Options <<ifname>>: wlan0,wlp3s0,enp3s0,eth0 <<#>>
+# <======================================================>
+# <<#>> Command: iwctl device list <<#>>
+# <<#>> Type: informative <<#>>
+# <<#>> Description: List Wi-Fi devices managed by iwd <<#>>
+# <======================================================>
+# <<#>> Command: iwctl station <<device>> scan && iwctl station <<device>> get-networks <<#>>
+# <<#>> Type: informative <<#>>
+# <<#>> Description: Scan for available Wi-Fi networks <<#>>
+# <<#>> Placeholder Command <<device>>: ls /sys/class/net | grep wlan <<#>>
+# <<#>> Placeholder Options <<device>>: wlan0,wlp3s0 <<#>>
+# <======================================================>
+# <<#>> Command: resolvectl status <<#>>
+# <<#>> Type: informative <<#>>
+# <<#>> Description: Show DNS settings and status <<#>>
+# <======================================================>
+# <<#>> Command: resolvectl query <<host>> <<#>>
+# <<#>> Type: informative <<#>>
+# <<#>> Description: Resolve a domain name (DNS lookup) <<#>>
+# <<#>> Placeholder Options <<host>>: google.com,archlinux.org,1.1.1.1 <<#>>
+# <======================================================>
+# <<#>> Command: sudo resolvectl flush-caches <<#>>
+# <<#>> Type: active <<#>>
+# <<#>> Description: Clear DNS cache <<#>>
+# <======================================================>
+# <<#>> Command: prettyping <<host>> -c 20 <<#>>
+# <<#>> Type: informative <<#>>
+# <<#>> Description: Graphical ping with latency visualization <<#>>
+# <<#>> Placeholder Options <<host>>: google.com,archlinux.org,1.1.1.1 <<#>>
+# <======================================================>
+# <<#>> Command: traceroute <<host>> <<#>>
+# <<#>> Type: informative <<#>>
+# <<#>> Description: Trace path to network host <<#>>
+# <<#>> Placeholder Options <<host>>: google.com,archlinux.org,1.1.1.1 <<#>>
+# <======================================================>
+# <<#>> Command: ss -tulwn <<#>>
+# <<#>> Type: informative <<#>>
+# <<#>> Description: List listening TCP/UDP sockets (numeric) <<#>>
+# <======================================================>
+# <<#>> Command: sudo ss -tulpn | bat <<#>>
+# <<#>> Type: informative <<#>>
+# <<#>> Description: List open ports and associated processes <<#>>
+# <======================================================>
+# <<-#->> Section 5 <<-#->>
+# <======================================================>
+# <<#>> Command: btop <<#>>
+# <<#>> Type: informative <<#>>
+# <<#>> Description: Resource monitor (duplicate of Section 2) <<#>>
+# <======================================================>
+# <<#>> Command: journalctl --disk-usage <<#>>
+# <<#>> Type: informative <<#>>
+# <<#>> Description: Check size of journald logs <<#>>
+# <======================================================>
+# <<#>> Command: sudo journalctl --vacuum-time=7d <<#>>
+# <<#>> Type: active <<#>>
+# <<#>> Description: Remove logs older than 7 days <<#>>
+# <======================================================>
+# <<#>> Command: journalctl -u <<service>> -b --no-pager <<#>>
+# <<#>> Type: informative <<#>>
+# <<#>> Description: Show logs for a service (current boot) <<#>>
+# <<#>> Placeholder Command <<service>>: systemctl list-units --type=service --state=running,failed --no-legend --plain | awk '{print $1}' <<#>>
+# <<#>> Placeholder Options <<service>>: systemd-networkd,systemd-resolved,iwd,bluetooth,lightdm,docker <<#>>
+# <======================================================>
+# <<#>> Command: journalctl -f -u <<service>> <<#>>
+# <<#>> Type: informative <<#>>
+# <<#>> Description: Follow live logs for a service <<#>>
+# <<#>> Placeholder Command <<service>>: systemctl list-units --type=service --state=running,failed --no-legend --plain | awk '{print $1}' <<#>>
+# <<#>> Placeholder Options <<service>>: systemd-networkd,systemd-resolved,iwd,bluetooth,lightdm,docker <<#>>
+# <======================================================>
+# <<#>> Command: journalctl --since "1 hour ago" --no-pager <<#>>
+# <<#>> Type: informative <<#>>
+# <<#>> Description: Show system logs from the last hour <<#>>
+# <======================================================>
+# <<#>> Command: sudo dmesg -T | bat <<#>>
+# <<#>> Type: informative <<#>>
+# <<#>> Description: Show kernel ring buffer with timestamps <<#>>
+# <======================================================>
+# <<#>> Command: sudo journalctl --vacuum-size=500M <<#>>
+# <<#>> Type: active <<#>>
+# <<#>> Description: Limit journal log size to 500MB <<#>>
+# <======================================================>
+# <<-#->> Section 6 <<-#->>
+# <======================================================>
+# <<#>> Command: sudo mkinitcpio -P <<#>>
+# <<#>> Type: active <<#>>
+# <<#>> Description: Rebuild initramfs for all kernels <<#>>
+# <======================================================>
+# <<#>> Command: sudo grub-mkconfig -o /boot/grub/grub.cfg <<#>>
+# <<#>> Type: active <<#>>
+# <<#>> Description: Update GRUB bootloader configuration <<#>>
+# <======================================================>
+# <<#>> Command: efibootmgr <<#>>
+# <<#>> Type: informative <<#>>
+# <<#>> Description: Manage EFI boot entries <<#>>
+# <======================================================>
+# <<-#->> Section 7 <<-#->>
+# <======================================================>
+# <<#>> Command: xrandr --listmonitors <<#>>
+# <<#>> Type: informative <<#>>
+# <<#>> Description: List connected display monitors <<#>>
+# <======================================================>
+# <<#>> Command: xrandr --output <<out>> --mode <<mode>> --rate <<rate>> <<#>>
+# <<#>> Type: active <<#>>
+# <<#>> Description: Configure display resolution and refresh rate <<#>>
+# <<#>> Placeholder Command <<out>>: xrandr --query | grep " connected" | awk '{print $1}' <<#>>
+# <<#>> Placeholder Options <<out>>: eDP-1,DP-1,HDMI-1 <<#>>
+# <<#>> Placeholder Options <<mode>>: 1920x1080,2560x1440,1280x720 <<#>>
+# <<#>> Placeholder Options <<rate>>: 60,144,75 <<#>>
+# <======================================================>
+# <<#>> Command: xrandr --output <<out>> --off <<#>>
+# <<#>> Type: active <<#>>
+# <<#>> Description: Disable a display output <<#>>
+# <<#>> Placeholder Command <<out>>: xrandr --query | grep " connected" | awk '{print $1}' <<#>>
+# <<#>> Placeholder Options <<out>>: HDMI-1,DP-1 <<#>>
+# <======================================================>
+# <<#>> Command: xinput list <<#>>
+# <<#>> Type: informative <<#>>
+# <<#>> Description: List input devices <<#>>
+# <======================================================>
+# <<#>> Command: xinput --disable <<id>> <<#>>
+# <<#>> Type: active <<#>>
+# <<#>> Description: Disable an input device <<#>>
+# <<#>> Placeholder Command <<id>>: xinput list --id-only <<#>>
+# <<#>> Placeholder Options <<id>>: 10,12,15 <<#>>
+# <======================================================>
+# <<#>> Command: xset q <<#>>
+# <<#>> Type: informative <<#>>
+# <<#>> Description: Show X server preferences (DPMS, Bell) <<#>>
+# <======================================================>
+# <<#>> Command: tail -n 200 /var/log/Xorg.0.log | bat <<#>>
+# <<#>> Type: informative <<#>>
+# <<#>> Description: Show recent Xorg server logs <<#>>
+# <======================================================>
+# <<#>> Command: xev <<#>>
+# <<#>> Type: informative <<#>>
+# <<#>> Description: Monitor X11 events (keys, mouse clicks) <<#>>
+# <======================================================>
+# <<#>> Command: xkill <<#>>
+# <<#>> Type: active <<#>>
+# <<#>> Description: Kill a window/client by clicking on it <<#>>
+# <======================================================>
+# <<-#->> Section 8 <<-#->>
+# <======================================================>
+# <<#>> Command: lsmod | less <<#>>
+# <<#>> Type: informative <<#>>
+# <<#>> Description: List loaded kernel modules <<#>>
+# <======================================================>
+# <<#>> Command: sysctl -a | grep <<pattern>> <<#>>
+# <<#>> Type: informative <<#>>
+# <<#>> Description: View kernel parameters <<#>>
+# <<#>> Placeholder Options <<pattern>>: net.ipv4,vm.swappiness,kernel.hostname <<#>>
+# <======================================================>
+# <<#>> Command: modinfo <<module>> <<#>>
+# <<#>> Type: informative <<#>>
+# <<#>> Description: Show details about a kernel module <<#>>
+# <<#>> Placeholder Command <<module>>: lsmod | awk '{print $1}' | tail -n +2 <<#>>
+# <<#>> Placeholder Options <<module>>: i915,kvm,snd_hda_intel <<#>>
+# <======================================================>
+# <<-#->> Section 9 <<-#->>
+# <======================================================>
+# <<#>> Command: khard list <<#>>
+# <<#>> Type: informative <<#>>
+# <<#>> Description: List address book contacts <<#>>
+# <======================================================>
+# <<#>> Command: croc send <<path_or_file>> <<#>>
+# <<#>> Type: active <<#>>
+# <<#>> Description: Securely send a file or folder <<#>>
+# <======================================================>
+# <<#>> Command: croc receive <<code>> <<#>>
+# <<#>> Type: active <<#>>
+# <<#>> Description: Receive a file using a code <<#>>
+# <======================================================>
+# <<#>> Command: identify -verbose <<imagefile>> <<#>>
+# <<#>> Type: informative <<#>>
+# <<#>> Description: Show image metadata (ImageMagick) <<#>>
+# <======================================================>
+# <<#>> Command: convert <<input>> -resize 50% <<output>> <<#>>
+# <<#>> Type: active <<#>>
+# <<#>> Description: Resize an image by 50% (ImageMagick) <<#>>
+# <======================================================>
+# <<#>> Command: httrack <<url>> -O ./httrack_mirror/ +.<<domain>>/ -v <<#>>
+# <<#>> Type: informative <<#>>
+# <<#>> Description: Download a website for offline viewing <<#>>
+# <<#>> Placeholder Options <<url>>: https://example.com <<#>>
+# <<#>> Placeholder Options <<domain>>: example.com <<#>>
+# <======================================================>
+# <<#>> Command: fd --hidden <<type>> . "<<path>>" | fzf --preview 'bat --style=numbers --paging=never {}' --preview-window=right:60% <<#>>
+# <<#>> Type: informative <<#>>
+# <<#>> Description: Find and preview files interactively <<#>>
+# <<#>> Placeholder Options <<type>>: --type file,--type dir,--type symlink,--type block-device,--type char-device,--type socket,--type pipe,--type executable,--type empty <<#>>
+# <<#>> Placeholder Options <<path>>: /,~/ <<#>>
+# <======================================================>
+# <<-#->> END OF FILE <<-#->>
+# <======================================================>

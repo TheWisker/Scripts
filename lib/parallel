@@ -1,0 +1,132 @@
+#!/bin/bash
+# <==================================================================>
+
+#   ██████╗  █████╗ ██████╗  █████╗ ██╗     ██╗     ███████╗██╗
+#   ██╔══██╗██╔══██╗██╔══██╗██╔══██╗██║     ██║     ██╔════╝██║
+#   ██████╔╝███████║██████╔╝███████║██║     ██║     █████╗  ██║
+#   ██╔═══╝ ██╔══██║██╔══██╗██╔══██║██║     ██║     ██╔══╝  ██║
+#   ██║     ██║  ██║██║  ██║██║  ██║███████╗███████╗███████╗███████╗
+#   ╚═╝     ╚═╝  ╚═╝╚═╝  ╚═╝╚═╝  ╚═╝╚══════╝╚══════╝╚══════╝╚══════╝
+
+# <==================================================================>
+#                         @Author: TheWisker
+# <==================================================================>
+#                      Parallel Processing Utils
+# <==================================================================>
+#  [Imports] Input/Output & Utils:
+# <==================================================================>
+source "$(dirname "${BASH_SOURCE[0]}")/inout" # Relative sourcing
+source "$(dirname "${BASH_SOURCE[0]}")/utils" # Relative sourcing
+# <==================================================================>
+#  [Functional] Paralell:
+# <==================================================================>
+#  Initialize Parallel Environment
+# <==================================================================>
+parallel_init() {
+    export PARALLEL_TMP="$(mktemp -d)"
+    export PARALLEL_JOBS="${1:-$(nproc)}"
+    export EVENT_PIPE="${PARALLEL_TMP}/events.fifo"
+    # Make event named pipe
+    mkfifo "$EVENT_PIPE"
+    # Open pipe in RW mode to prevent blocking on read
+    exec 4<>"$EVENT_PIPE"
+    # Set kill trap for processing remaining events
+    trap '[ -e "/proc/$$/fd/4" ] && process_events && tput rc && echo ""; stty echoctl' INT TERM
+    # Set exit trap for removing temp directory and closing fd
+    trap 'tput cnorm; stty echoctl; exec 4>&-; rm -fr "$PARALLEL_TMP"' EXIT
+}
+# <==================================================================>
+#  Initialize Worker
+# <==================================================================>
+worker_init() {
+    # Source locally in subshell
+    source "$(dirname "${BASH_SOURCE[0]}")/inout"
+    local tmp_dir="${1:-$PARALLEL_TMP}"
+    # Acquire Slot ID
+    SLOT_ID=-1
+    while true; do
+        for ((i=0; i<PARALLEL_JOBS; i++)); do
+            if mkdir "${tmp_dir}/lock_${i}" 2>/dev/null; then
+                export SLOT_ID=$i
+                break 2
+            fi
+        done
+        sleep 0.1
+    done
+    # Export paths for current worker
+    export SLOT_STATUS="${tmp_dir}/slot_${SLOT_ID}.status"
+    export SLOT_LOCK="${tmp_dir}/lock_${SLOT_ID}"
+    export EVENT_PIPE="${tmp_dir}/events.fifo"
+    # Setup cleanup trap
+    trap 'worker_cleanup' EXIT INT TERM
+}
+# <==================================================================>
+#  Worker Cleanup
+# <==================================================================>
+worker_cleanup() {
+    rm -f "$SLOT_STATUS" 2>/dev/null
+    rmdir "$SLOT_LOCK" 2>/dev/null
+}
+# <==================================================================>
+#  Log Status (Updates line)
+# <==================================================================>
+plog() {
+    # Atomic write to avoid race conditions with monitor
+    if [ -d "$(dirname "$SLOT_STATUS")" ]; then
+        echo "$(output "$1" $2 ! !)" > "${SLOT_STATUS}.tmp"
+        mv -f "${SLOT_STATUS}.tmp" "$SLOT_STATUS"
+    fi
+}
+# <==================================================================>
+#  Send Event (Scrolling history)
+# <==================================================================>
+pevent() {
+    [ -p "$EVENT_PIPE" ] && echo "$(output "$1" $2 $3 !)" > "$EVENT_PIPE"
+}
+# <==================================================================>
+#  Process events in pipe
+# <==================================================================>
+process_events() {
+    # Read from fd 4
+    while read -t 0.1 -u 4 -r event; do
+        [ -z "$event" ] && continue
+        # Print event directly
+        echo -e "\r\033[K$event"
+    done
+}
+# <==================================================================>
+#  Monitor Loop
+# <==================================================================>
+monitor() {
+    local pid="$1"
+    # Hide cursor
+    tput civis
+    # Deactivate echo of control sequences
+    stty -echoctl
+    # While main process is alive or we have workers alive
+    while kill -0 "$pid" 2>/dev/null || ls -d "${PARALLEL_TMP}/lock_"* >/dev/null 2>&1 || ls "${PARALLEL_TMP}/slot_"*.status >/dev/null 2>&1; do
+        # 0. Move cursor up
+        tput cuu "$PARALLEL_JOBS"
+        # 1. Process Events
+        process_events
+        # 2. Draw Dashboard
+        for ((i=0; i<PARALLEL_JOBS; i++)); do
+            # Check if file exists
+            if [ -f "${PARALLEL_TMP}/slot_${i}.status" ]; then
+                # Truncate to width - 12 chars
+                printf "\r\033[K\033[1;36mWorker %d: %-.*s\033[0m\n" "$i" $(($(tput cols) - 12)) "$(cat "${PARALLEL_TMP}/slot_${i}.status")"
+            else
+                printf "\r\033[K\033[1;33mWorker %d: Idle\033[0m\n" "$i"
+            fi
+        done
+        tput sc # Used on INT and TERM trap
+        sleep 0.2
+    done
+    # Move cursor up
+    tput cuu "$PARALLEL_JOBS"
+    # Clear event pipe and set it again as fd4
+    rm -f "$EVENT_PIPE" 2>/dev/null && mkfifo "$EVENT_PIPE" && exec 4<>"$EVENT_PIPE"
+    # Clear down, show cursor, print new line
+    tput ed; tput cnorm; echo "";
+}
+# <==================================================================>

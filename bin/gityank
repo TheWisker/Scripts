@@ -1,0 +1,161 @@
+#!/bin/bash
+# <==========================================================>
+
+#    ██████╗ ██╗████████╗██╗   ██╗ █████╗ ███╗   ██╗██╗  ██╗
+#   ██╔════╝ ██║╚══██╔══╝╚██╗ ██╔╝██╔══██╗████╗  ██║██║ ██╔╝
+#   ██║  ███╗██║   ██║    ╚████╔╝ ███████║██╔██╗ ██║█████╔╝
+#   ██║   ██║██║   ██║     ╚██╔╝  ██╔══██║██║╚██╗██║██╔═██╗
+#   ╚██████╔╝██║   ██║      ██║   ██║  ██║██║ ╚████║██║  ██╗
+#    ╚═════╝ ╚═╝   ╚═╝      ╚═╝   ╚═╝  ╚═╝╚═╝  ╚═══╝╚═╝  ╚═╝
+
+# <==========================================================>
+#                      @Author: TheWisker
+# <==========================================================>
+#    Script for updating a set of defined git repositories
+# <==========================================================>
+#  [Imports] Input/Output & Utils & Parallel:
+# <==========================================================>
+source "$(dirname "${BASH_SOURCE[0]}")/../lib/inout"
+source "$(dirname "${BASH_SOURCE[0]}")/../lib/utils"
+source "$(dirname "${BASH_SOURCE[0]}")/../lib/parallel"
+# <==========================================================>
+#  [Functional] Gityank:
+# <==========================================================>
+#  Worker function to update a single repo
+# <==========================================================>
+update_repo() {
+    # Source locally in subshell
+    source "$(dirname "${BASH_SOURCE[0]}")/../lib/inout"
+    source "$(dirname "${BASH_SOURCE[0]}")/../lib/utils"
+    source "$(dirname "${BASH_SOURCE[0]}")/../lib/parallel"
+    # Initialize worker
+    worker_init
+    # Parse argument string "name|path|owner|dmask|fmask|hook"
+    IFS='|' read -r name path owner dmask fmask hook <<< "$1"
+    # Initial status
+    plog "Pending..." WHITE
+    # Check existence
+    if [ ! -d "$path" ]; then
+        pevent "[SKIP] '${name}' path does not exist." YELLOW
+        worker_cleanup
+        return 1
+    fi
+
+    pevent "[START] Updating '${name}'..." BLUE
+    plog "Pulling..." CYAN
+
+    # Perform Git Pull
+    if output=$(sudo -u "$owner" git -C "$path" pull 2>&1); then
+        # Check if actually updated or up to date
+        if [[ "$output" == *"Already up to date."* ]]; then
+            pevent "[OK] '${name}' is up to date." GREEN
+        else
+            pevent "[UPDATED] '${name}' pulled changes." GREEN
+        fi
+    else
+        pevent "[FAIL] '${name}' failed to update!" RED
+        plog "Failed!" RED
+        worker_cleanup
+        return 1
+    fi
+
+    plog "Permissions..." CYAN
+
+    # Ensure permissions
+    if ! chown -R "${owner}:${owner}" "$path"; then
+        pevent "[WARN] '${name}' chown failed." YELLOW
+    fi
+
+    if [[ -n "$dmask" ]]; then
+        find "$path" -type d -exec chmod "$dmask" {} \;
+    fi
+
+    if [[ -n "$fmask" ]]; then
+        find "$path" -type f -exec chmod "$fmask" {} \;
+    fi
+
+    # Run Hooks
+    if [[ -n "$hook" && "$hook" != "none" ]]; then
+        plog "Running hook..." MAGENTA
+        pevent "[HOOK] Executing hook for '${name}'..." YELLOW
+        if eval "$hook" > /dev/null 2>&1; then
+            pevent "[HOOK] '${name}' hook executed." GREEN
+        else
+            pevent "[HOOK] '${name}' hook failed!" RED
+        fi
+    fi
+
+    plog "Done" GREEN
+    worker_cleanup
+    return 0
+}
+export -f update_repo
+# <==========================================================>
+#  [Sequential] Gityank:
+# <==========================================================>
+#  Validate dependencies
+# <==========================================================>
+check_packages "git" "find:findutils" "xargs:findutils"
+# <==========================================================>
+#  Get operation mode
+# <==========================================================>
+case "$1" in
+    user)
+        source "${HOME}/.config/gityank.conf"
+        ;;
+    system)
+        if [[ "$EUID" -ne 0 ]]; then
+            output "System mode must be run as root!" RED
+            _exit 1
+        fi
+        source "/etc/gityank.conf"
+        ;;
+    *)
+        output "Must pass a valid operation mode (user | system)!" RED
+        _exit 1
+        ;;
+esac
+# <==========================================================>
+#  Configure Parallelism
+# <==========================================================>
+# Use second argument as job count if provided, else 4
+export PARALLEL_JOBS="${2:-4}"
+# <==========================================================>
+output "Starting Gityank..." PURPLE
+output "> Mode: ${1}" CYAN !
+output "> Jobs: ${PARALLEL_JOBS}" CYAN
+pause
+# <==========================================================>
+#  Initialize Parallel Dashboard
+# <==========================================================>
+parallel_init "$PARALLEL_JOBS"
+# <==========================================================>
+#  Execute updates in parallel
+# <==========================================================>
+# We construct the pipe-delimited string and pass it to xargs
+count=0
+for name in "${!REPOS[@]}"; do
+    path="${REPOS[$name]}"
+    owner="${OWNER[$name]}"
+    dmask="${DMASK[$name]}"
+    fmask="${FMASK[$name]}"
+    hook="${HOOKS[$name]:-none}"
+
+    # Prepare argument string
+    arg="${name}|${path}|${owner}|${dmask}|${fmask}|${hook}"
+    printf "%s\0" "$arg"
+    ((count++))
+done | xargs -0 -P "$PARALLEL_JOBS" -I {} bash -c 'update_repo "$1"' _ "{}" &
+# Get PID of xargs
+PID=$!
+# <==========================================================>
+#  Monitor Progress
+# <==========================================================>
+monitor "$PID"
+# <==========================================================>
+#  Final Notification
+# <==========================================================>
+notify "Gityank" "system-software-update" "Update Complete" "Processed ${count} repositories."
+# <==========================================================>
+_exit 0
+# <==========================================================>

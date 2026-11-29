@@ -1,0 +1,553 @@
+#!/bin/bash
+# <=============================================================================>
+
+#   ██╗   ██╗██╗██████╗ ███████╗ ██████╗ ███╗   ███╗██╗███████╗███████╗██████╗
+#   ██║   ██║██║██╔══██╗██╔════╝██╔═══██╗████╗ ████║██║╚══███╔╝██╔════╝██╔══██╗
+#   ██║   ██║██║██║  ██║█████╗  ██║   ██║██╔████╔██║██║  ███╔╝ █████╗  ██████╔╝
+#   ╚██╗ ██╔╝██║██║  ██║██╔══╝  ██║   ██║██║╚██╔╝██║██║ ███╔╝  ██╔══╝  ██╔══██╗
+#    ╚████╔╝ ██║██████╔╝███████╗╚██████╔╝██║ ╚═╝ ██║██║███████╗███████╗██║  ██║
+#     ╚═══╝  ╚═╝╚═════╝ ╚══════╝ ╚═════╝ ╚═╝     ╚═╝╚═╝╚══════╝╚══════╝╚═╝  ╚═╝
+
+# <=============================================================================>
+#                              @Author: TheWisker
+# <=============================================================================>
+#             Batch video converter using NVIDIA NVENC (HEVC 10-bit)
+# <=============================================================================>
+#  > Conversion errors logged to /tmp/videomizer.log
+# <=============================================================================>
+#  [Imports] Input/Output & Utils & Paralell:
+# <=============================================================================>
+source "$(dirname "${BASH_SOURCE[0]}")/../lib/inout"
+source "$(dirname "${BASH_SOURCE[0]}")/../lib/utils"
+source "$(dirname "${BASH_SOURCE[0]}")/../lib/parallel"
+# <=============================================================================>
+#  [Configuration] Parallelism & FFmpeg Options:
+# <=============================================================================>
+#  Number of parallel jobs
+# <=============================================================================>
+export PARALLEL_JOBS="${VIDEOMIZER_JOBS:-2}"
+# <=============================================================================>
+#  Video Options (HEVC NVENC 10-bit)
+# <=============================================================================>
+#  > -rc vbr: Variable Bitrate (allows bitrate to fluctuate based on complexity)
+#  > -cq 23: Perceptually lossless sweet spot for 10-bit HEVC
+#  > -preset p7: Slowest preset (best compression/quality ratio)
+#  > -tune hq: High Quality tuning (sacrifices latency for quality)
+#  > -multipass fullres: Two-pass encoding on GPU. Refines bit distribution (Higher quality, same size)
+#  > -bf 4: Max sequential B-Frames for Turing (TU116). Massive savings in static scenes
+#  > -b_ref_mode middle: Uses B-Frames as references for other frames (boosts inter-frame efficiency)
+#  > -g 240: Keyframe interval set to 10s (240 frames). Improves efficiency in long scenes
+#  > -spatial-aq 1: Spatial Adaptive Quantization (redistributes bits to complex edges)
+#  > -temporal-aq 1: Temporal Adaptive Quantization (stabilizes quality over time)
+#  > -rc-lookahead 32: Buffer 32 frames ahead to anticipate motion and scene changes
+#  > -vf scale_cuda=...: Enforce 10-bit pipeline & ensure dimensions are Mod2
+#  > -pix_fmt cuda: Keep frames in VRAM to prevent expensive copying to RAM
+#  > -profile:v main10: Force 10-bit encoding profile (Prevents banding)
+# <=============================================================================>
+export VIDEO_OPTS="-c:v hevc_nvenc -rc vbr -cq 23 -preset p7 -tune hq -multipass fullres -bf 4 -b_ref_mode middle -g 240 -spatial-aq 1 -temporal-aq 1 -rc-lookahead 32 -vf scale_cuda=w='2*floor(iw/2)':h='2*floor(ih/2)':format=p010 -pix_fmt cuda -profile:v main10"
+# <=============================================================================>
+#  Hardware Acceleration Options (CUDA)
+# <=============================================================================>
+#  > -hwaccel cuda: Decode video using the GPU
+#  > -hwaccel_output_format cuda: Keep decoded frames in VRAM
+# <=============================================================================>
+export HW_OPTS="-hwaccel cuda -hwaccel_output_format cuda "
+# <=============================================================================>
+#  Audio Options
+# <=============================================================================>
+#  > -c:a libopus: Use Opus codec (High efficiency & low bitrates)
+#  > -b:a 160k: Target bitrate (Transparent for stereo)
+#  > -af aformat=...: Downmix weird layouts to standard 7.1, 5.1 or Stereo
+# <=============================================================================>
+export AUDIO_OPTS="-c:a libopus -b:a 160k -af aformat=channel_layouts=7.1|5.1|stereo"
+# <=============================================================================>
+#  Subtitle & Font Options
+# <=============================================================================>
+export SUB_OPTS="-c:s copy"
+export FONT_OPTS="-c:t copy"
+# <=============================================================================>
+#  Script Directory for Subshells
+# <=============================================================================>
+export SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+# <=============================================================================>
+#  [Variables] Title:
+# <=============================================================================>
+TITLE="
+██╗   ██╗██╗██████╗ ███████╗ ██████╗ ███╗   ███╗██╗███████╗███████╗██████╗
+██║   ██║██║██╔══██╗██╔════╝██╔═══██╗████╗ ████║██║╚══███╔╝██╔════╝██╔══██╗
+██║   ██║██║██║  ██║█████╗  ██║   ██║██╔████╔██║██║  ███╔╝ █████╗  ██████╔╝
+╚██╗ ██╔╝██║██║  ██║██╔══╝  ██║   ██║██║╚██╔╝██║██║ ███╔╝  ██╔══╝  ██╔══██╗
+ ╚████╔╝ ██║██████╔╝███████╗╚██████╔╝██║ ╚═╝ ██║██║███████╗███████╗██║  ██║
+  ╚═══╝  ╚═╝╚═════╝ ╚══════╝ ╚═════╝ ╚═╝     ╚═╝╚═╝╚══════╝╚══════╝╚═╝  ╚═╝"
+# <=============================================================================>
+#  [Functional] Videomizer:
+# <=============================================================================>
+#  Worker function for converting a video
+# <=============================================================================>
+convert_video() {
+    # Source locally in subshell
+    source "${SCRIPT_DIR}/../lib/inout"
+    source "${SCRIPT_DIR}/../lib/utils"
+    source "${SCRIPT_DIR}/../lib/parallel"
+    local file="$1" in_dir="$2" out_dir="$3"
+    local cq="$4" code v_codec v_pix_fmt
+    # Override CQ in VIDEO_OPTS and set HW_OPTS for possible changes
+    local local_video_opts="${VIDEO_OPTS/-cq 23/-cq $cq}"
+    local local_hw_opts="$HW_OPTS"
+    # Get filename
+    local filename="$(basename "$file")"
+    # Construct output path
+    local target_dir="${out_dir}/$(dirname "${file#"$in_dir"/}")"
+    local target_file="${target_dir}/${filename%.*}${OUT_EXT}"
+    # Initialize Worker (Acquire slot)
+    worker_init
+    # Cleanup on early exit
+    trap "rm -f \"$target_file\" 2>/dev/null; exit 1" INT TERM
+    # Create directory structure if needed
+    mkdir -p "$target_dir"
+    # Check for existing file
+    if [ -f "$target_file" ]; then
+        # Check if file has data
+        if [ -s "$target_file" ]; then
+            pevent "[SKIP] ${filename} already exists!" YELLOW
+            worker_cleanup
+            return 0
+        else
+            pevent "[RESUME] ${filename} found empty. Re-converting..." YELLOW
+            rm -f "$target_file"
+        fi
+    fi
+    # Notify of start
+    pevent "[START] ${filename} Conversion (CQ: $cq)" BLUE
+    # Get codec and pixel format of file
+    IFS=, read -r v_codec v_pix_fmt <<< "$(ffprobe -v error -select_streams v:0 -show_entries stream=codec_name,pix_fmt -of csv=p=0 "$file")"
+    # Check if we are on the case my GTX 1650 cant handle
+    if [[ "$v_codec" == "h264" && "$v_pix_fmt" == "yuv420p10le" ]]; then
+        pevent "[WARNING] Detected H.264 10-bit. Using CPU for decoding as GTX 1650 cant decode this format." YELLOW
+        # Disable HW decoding (unsupported on GTX 1650 for Hi10P) but initialize the CUDA device so filters can still use the GPU
+        local_hw_opts="${local_hw_opts/-hwaccel cuda -hwaccel_output_format cuda/-init_hw_device cuda=cuda:0 -filter_hw_device cuda}"
+        # Inject 'hwupload' into the filter chain to transfer the CPU-decoded frames from System RAM to GPU VRAM for processing
+        local_video_opts="${local_video_opts/scale_cuda=/hwupload,scale_cuda=}"
+    fi
+    # Set pipefail
+    # Critical as to fail when ffmpeg fails even if while after doesnt fail
+    set -o pipefail
+    # Execute FFmpeg
+    # Pipe stderr to a loop that updates status using plog
+    if ffmpeg -n $local_hw_opts -err_detect ignore_err -fflags +genpts+igndts -i "$file" -max_muxing_queue_size 2048 -avoid_negative_ts make_zero -map 0 -map_metadata 0 -map_chapters 0 -map -0:v:1? -map -0:d? $local_video_opts $AUDIO_OPTS $SUB_OPTS $FONT_OPTS "$target_file" -v error -stats 2>&1 | tee -a "/tmp/videomizer_${SLOT_ID}.log" | \
+        while IFS= read -r -d $'\r' line; do plog "$line" WHITE; echo "" >> "/tmp/videomizer_${SLOT_ID}.log"; done; then
+        pevent "[DONE] ${filename} converted successfully!" GREEN
+        code=0
+    else
+        pevent "[FAIL] ${filename} could not be converted!" RED
+        rm -f "$target_file"
+        code=1
+    fi
+    grep -v "^frame=" "/tmp/videomizer_${SLOT_ID}.log" >> /tmp/videomizer.log 2>/dev/null
+    rm -f "/tmp/videomizer_${SLOT_ID}.log"
+    worker_cleanup
+    return $code
+}
+# <=============================================================================>
+#  Worker function for checking video integrity
+# <=============================================================================>
+check_video() {
+    # Source locally in subshell
+    source "${SCRIPT_DIR}/../lib/inout"
+    source "${SCRIPT_DIR}/../lib/utils"
+    source "${SCRIPT_DIR}/../lib/parallel"
+    local file="$1" code=0 v_codec v_pix_fmt
+    local filename="$(basename "$file")"
+    # Set HW_OPTS for possible changes
+    local local_hw_opts="$HW_OPTS"
+    # Initialize Worker (Acquire slot)
+    worker_init
+    # Notify of start
+    pevent "[START] Verifying integrity of ${filename}..." BLUE
+    # Get codec and pixel format of file
+    IFS=, read -r v_codec v_pix_fmt <<< "$(ffprobe -v error -select_streams v:0 -show_entries stream=codec_name,pix_fmt -of csv=p=0 "$file")"
+    # Check if we are on the case my GTX 1650 cant handle
+    if [[ "$v_codec" == "h264" && "$v_pix_fmt" == "yuv420p10le" ]]; then
+        pevent "[WARNING] Detected H.264 10-bit. Using CPU for decoding as GTX 1650 cant decode this format." YELLOW
+        # Disable HW decoding (unsupported on GTX 1650 for Hi10P) but initialize the CUDA device so filters can still use the GPU
+        local_hw_opts="${local_hw_opts/-hwaccel cuda -hwaccel_output_format cuda/-init_hw_device cuda=cuda:0 -filter_hw_device cuda}"
+    fi
+    # Set pipefail
+    # Critical as to fail when ffmpeg fails even if while after doesnt fail
+    set -o pipefail
+    # Using HW_OPTS to speed up decoding make ffmpeg check for errors in file
+    if ffmpeg -v error -stats -xerror $local_hw_opts -i "$file" -f null - 2>&1 | tee -a "/tmp/videomizer_${SLOT_ID}.log" | \
+        while IFS= read -r -d $'\r' line; do plog "$line" WHITE; echo "" >> "/tmp/videomizer_${SLOT_ID}.log"; done; then
+        pevent "[HEALTHY] ${filename} passed integrity check." GREEN
+        code=0
+    else
+        pevent "[CORRUPT] ${filename} contains errors!" RED
+        code=1
+    fi
+    grep -v "^frame=" "/tmp/videomizer_${SLOT_ID}.log" >> /tmp/videomizer_integrity.log 2>/dev/null
+    rm -f "/tmp/videomizer_${SLOT_ID}.log"
+    worker_cleanup
+    return $code
+}
+# <=============================================================================>
+#  Helper function to print total space saved
+# <=============================================================================>
+print_total_saved() {
+    local label="${1:-Total space saved: }" total=0
+    # Add all savings
+    for key in "${!SAVINGS_MAP[@]}"; do
+        total=$((total + SAVINGS_MAP[$key]))
+    done
+    if (( total >= 0 )); then
+        output "${label}$(numfmt --to=iec --suffix=B --format="%.2f" $total)" GREEN
+    else
+        output "${label}$(numfmt --to=iec --suffix=B --format="%.2f" $total)" RED
+    fi
+}
+# <=============================================================================>
+#  Helper function to process stats
+# <=============================================================================>
+process_stats() {
+    local file="$1"
+    local filename="$(basename "$file")"
+    local target_dir="${OUT_DIR}/$(dirname "${file#"$IN_DIR"/}")"
+    local target_file="${target_dir}/${filename%.*}${OUT_EXT}"
+    # Skip if target does not exist
+    if [[ ! -f "$target_file" ]]; then
+        FAILED_FILES+=("$filename")
+        return
+    fi
+    # Get file sizes
+    local size_orig=$(stat -c %s "$file")
+    local size_new=$(stat -c %s "$target_file")
+    # Update global savings map
+    SAVINGS_MAP["$file"]=$((size_orig - size_new))
+    # Calculate difference
+    if (( size_new < size_orig )); then
+        local saved=$((size_orig - size_new))
+        output "> ${filename}: Saved $(numfmt --to=iec --suffix=B --format="%.2f" $saved) (Original: $(numfmt --to=iec --suffix=B $size_orig) -> New: $(numfmt --to=iec --suffix=B $size_new))" GREEN !
+    else
+        local lost=$((size_new - size_orig))
+        output "< ${filename}: Lost $(numfmt --to=iec --suffix=B --format="%.2f" $lost) (Original: $(numfmt --to=iec --suffix=B $size_orig) -> New: $(numfmt --to=iec --suffix=B $size_new))" YELLOW !
+        # Calculate grow percentage
+        local percent_grow=$(( (lost * 100) / size_orig ))
+        # Suggest new CQ
+        local suggest_cq=$(( CQ + (percent_grow / 10) + 1 ))
+        if (( suggest_cq > 32 )); then suggest_cq=32; fi
+        output "\t[SUGGESTION] File grew by ${percent_grow}%. Try again with CQ ${suggest_cq}." YELLOW !
+        SUGGESTIONS["$file"]=$suggest_cq
+        SUGGESTIONS_EXIST=1
+    fi
+}
+# <=============================================================================>
+export -f convert_video
+export -f check_video
+# <=============================================================================>
+#  [Sequential] Videomizer:
+# <=============================================================================>
+#  Clear last log
+# <=============================================================================>
+[ -f /tmp/videomizer.log ] && rm /tmp/videomizer.log
+[ -f /tmp/videomizer_integrity.log ] && rm /tmp/videomizer_integrity.log
+# <=============================================================================>
+#  Validate dependencies
+# <=============================================================================>
+check_packages "ffmpeg" "find:findutils" "xargs:findutils"
+# <=============================================================================>
+#  Check arguments
+# <=============================================================================>
+if [[ "$1" == "--"* ]]; then
+    # Switch on flag argument
+    case "$1" in
+        --verify) OPMODE='VERIFY';;
+        --convert) OPMODE='CONVERT';;
+        --help)
+            output "$(cat <<-EOF
+
+				Usage: videomizer [FLAG] [INPUT] [OUTPUT] [CQ] [EXT]
+
+				Arguments:
+				*[FLAG]   -> Operation mode flag (--verify | --convert). Default: --convert.
+				*[INPUT]  -> Input directory or file. Default: current dir.
+				*[OUTPUT] -> Output directory name. Default: 'out'.
+				*[CQ]     -> Quality (0-51). Default: 23.
+				*[EXT]    -> Output extension. Default: mkv.
+				EOF
+            )" CYAN
+            _exit 0
+            ;;
+        *)
+            output "Invalid argument passsed: '${1}'" RED
+            _exit 1
+            ;;
+    esac
+    # Remove flag argument
+    shift
+fi
+# <=============================================================================>
+#  Get Input Path (Directory or File)
+# <=============================================================================>
+INPUT="${1:-.}"
+if [ -d "$INPUT" ]; then
+    SINGLE_FILE=0
+    IN_DIR="$(cd "$INPUT" && pwd)"
+elif [ -f "$INPUT" ]; then
+    SINGLE_FILE=1
+    IN_DIR="$(cd "$(dirname "$INPUT")" && pwd)"
+    FILENAME="$(basename "$INPUT")"
+else
+    output "Input '$INPUT' is not valid!" RED
+    _exit 1
+fi
+# <=============================================================================>
+#  Get Output Directory
+# <=============================================================================>
+if [ "$OPMODE" != "VERIFY" ]; then
+# <=============================================================================>
+OUT_DIR="${IN_DIR}/${2:-out}"
+# <=============================================================================>
+#  Get CQ and Validate It
+# <=============================================================================>
+CQ="${3:-23}"
+# <=============================================================================>
+if ! [[ "$CQ" =~ ^[0-9]+$ ]]; then
+    output "CQ '$CQ' is not a valid integer number!" RED
+    _exit 1
+fi
+# <=============================================================================>
+if (( CQ < 0 || CQ > 51 )); then
+    output "CQ '$CQ' is out of range! Valid range for NVENC is 0-51." RED
+    _exit 1
+fi
+# <=============================================================================>
+#  Get Output Extension
+# <=============================================================================>
+export OUT_EXT=".${4:-mkv}"
+# <=============================================================================>
+fi
+# <=============================================================================>
+#  Print Title
+# <=============================================================================>
+output "$TITLE" PURPLE
+# <=============================================================================>
+#  [M] Verification Mode
+# <=============================================================================>
+#  Start Processing
+# <=============================================================================>
+if [ "$OPMODE" == "VERIFY" ]; then
+# <=============================================================================>
+output "Starting Videomizer Integrity Check..." PURPLE
+output "> Input:  ${IN_DIR}${FILENAME:+/$FILENAME}" CYAN !
+output "> Jobs: ${PARALLEL_JOBS}" CYAN
+pause
+# <=============================================================================>
+#  Dashboard Setup
+# <=============================================================================>
+parallel_init "$PARALLEL_JOBS"
+# <=============================================================================>
+#  Run Integrity Check in Background
+# <=============================================================================>
+if [ "$SINGLE_FILE" -eq 1 ]; then
+    check_video "${IN_DIR}/${FILENAME}" &
+    XARGS_PID=$!
+else
+    # Find ANY video type in input directory
+    find "$IN_DIR" -type f \( -iname "*.mkv" -o -iname "*.mp4" -o -iname "*.avi" -o -iname "*.mov" -o -iname "*.flv" -o -iname "*.wmv" \) -print0 | \
+        xargs -0 -P "$PARALLEL_JOBS" -I {} bash -c 'check_video "$1"' _ "{}" &
+    XARGS_PID=$!
+fi
+# <=============================================================================>
+#  Trap for Forced Close
+# <=============================================================================>
+trap 'kill ${XARGS_PID} 2>/dev/null && output "Stopping..." RED; _exit 0' INT TERM
+# <=============================================================================>
+#  Dashboard Loop
+# <=============================================================================>
+monitor "$XARGS_PID"
+notify "Videomizer" "video-x-generic" "Integrity Check Complete" "Batch video verification finished."
+# <=============================================================================>
+#  Final Report
+# <=============================================================================>
+# Check for corrupt files in logs
+if [ -s /tmp/videomizer.log ]; then
+    output "[CRITICAL] Some files failed the integrity check!" RED
+    # Since we deleted the individual logs, we trust the user to look at the main log if needed
+    output "Errors logged in: /tmp/videomizer.log" YELLOW
+    # Open in new window
+    if command -v "kitty" &>/dev/null; then
+        output "Opening log in new kitty window..." PURPLE
+        run_external "Videomizer Integrity Log" "bat /tmp/videomizer.log"
+    fi
+else
+    output "All checked files are healthy." GREEN
+fi
+# Exit cleanly without running conversion logic
+_exit 0
+# <=============================================================================>
+fi
+# <=============================================================================>
+#  [M] Conversion Mode
+# <=============================================================================>
+#  Start Processing
+# <=============================================================================>
+output "Starting Videomizer Conversion..." PURPLE
+output "> Input:  ${IN_DIR}${FILENAME:+/$FILENAME}" CYAN !
+output "> Output: ${OUT_DIR}" CYAN !
+output "> Jobs: ${PARALLEL_JOBS}" CYAN !
+output "> EXT: ${OUT_EXT}" CYAN !
+output "> CQ: ${CQ}" CYAN
+pause
+# <=============================================================================>
+#  Create Output Directory
+# <=============================================================================>
+mkdir -p "$OUT_DIR"
+# <=============================================================================>
+#  Dashboard Setup
+# <=============================================================================>
+parallel_init "$PARALLEL_JOBS"
+# <=============================================================================>
+#  Run Conversion in Background
+# <=============================================================================>
+if [ "$SINGLE_FILE" -eq 1 ]; then
+    convert_video "${IN_DIR}/${FILENAME}" "${IN_DIR}" "${OUT_DIR}" "$CQ" &
+    XARGS_PID=$!
+else
+    find "$IN_DIR" -type f \( -iname "*.mkv" -o -iname "*.mp4" -o -iname "*.avi" -o -iname "*.mov" \) -not -path "${OUT_DIR}/*" -print0 | \
+        xargs -0 -P "$PARALLEL_JOBS" -I {} bash -c 'convert_video "$1" "$2" "$3" "$4"' _ "{}" "$IN_DIR" "$OUT_DIR" "$CQ" &
+    XARGS_PID=$!
+fi
+# <=============================================================================>
+#  Trap for Forced Close
+# <=============================================================================>
+trap 'kill ${XARGS_PID} 2>/dev/null && output "Stopping..." RED; _exit 0' INT TERM
+# <=============================================================================>
+#  Dashboard Loop
+# <=============================================================================>
+monitor "$XARGS_PID"
+notify "Videomizer" "video-x-generic" "Conversion Complete" "Batch conversion finished."
+# <=============================================================================>
+#  Report space savings and calculate suggestions
+# <=============================================================================>
+SUGGESTIONS_EXIST=0
+declare -A SUGGESTIONS
+declare -A SAVINGS_MAP
+declare -a FAILED_FILES
+output "Calculating space savings..." PURPLE
+# <=============================================================================>
+if [ "$SINGLE_FILE" -eq 1 ]; then
+    process_stats "${IN_DIR}/${FILENAME}"
+else
+    while IFS= read -r file; do
+        process_stats "$file"
+    done < <(find "$IN_DIR" -type f \( -iname "*.mkv" -o -iname "*.mp4" -o -iname "*.avi" -o -iname "*.mov" \) -not -path "${OUT_DIR}/*")
+fi
+print_total_saved "Total space saved: "
+# <=============================================================================>
+#  Prompt for suggested re-runs
+# <=============================================================================>
+if [ "$SUGGESTIONS_EXIST" -eq 1 ]; then
+    input opt "Do you want to re-run bigger files with suggested CQs? [y/N] " BLUE !
+    if [[ "${opt,,}" == "y" ]]; then
+        output "Re-running suggested conversions..." PURPLE
+        OUT_DIR="${OUT_DIR}_sg"
+        mkdir -p "$OUT_DIR"
+        output "> Output: ${OUT_DIR}" CYAN
+        # Define wrapper for setting different CQs
+        rerun_wrapper() {
+            # Parse argument "FILE|CQ"
+            local file="${1%|*}" cq="${1#*|}"
+            convert_video "$file" "$2" "$3" "$cq"
+        }
+        export -f rerun_wrapper
+        # Run xargs by piping printf directly
+        for file in "${!SUGGESTIONS[@]}"; do
+            printf "%s|%s\0" "$file" "${SUGGESTIONS[$file]}"
+        done | xargs -0 -P "$PARALLEL_JOBS" -I {} bash -c 'rerun_wrapper "$1" "$2" "$3"' _ "{}" "$IN_DIR" "$OUT_DIR" &
+        # Start monitoring and await to notify
+        monitor "$!"
+        notify "Videomizer" "video-x-generic" "Conversion Complete" "Batch conversion finished."
+        # Re-calculate stats
+        output "Calculating new savings..." PURPLE
+        for file in "${!SUGGESTIONS[@]}"; do
+            process_stats "$file" ""
+        done
+        print_total_saved "Total space saved after suggestions: "
+    else
+        input opt "Do you want to swap bigger-resulting files with their original file? [y/N] " BLUE !
+        if [[ "${opt,,}" == "y" ]]; then
+            output "Restoring original files of bigger-resulting files..." PURPLE
+            # Loop through suggestions
+            for file in "${!SUGGESTIONS[@]}"; do
+                filename="$(basename "$file")"
+                output "> Restoring: ${filename}" CYAN !
+                target_file="${OUT_DIR}/$(dirname "${file#"$IN_DIR"/}")/${filename%.*}${OUT_EXT}"
+                # Check if we need to change extension
+                if [[ "$filename" == *"${OUT_EXT}" ]]; then
+                    cp -f "$file" "$target_file"
+                else
+                    # Remux with overwrite
+                    ffmpeg -i "$file" -c copy -map 0 -y -hide_banner -loglevel error "$target_file"
+                fi
+            done
+            # Re-calculate stats
+            output "\nCalculating new savings..." PURPLE
+            for file in "${!SUGGESTIONS[@]}"; do
+                process_stats "$file"
+            done
+            print_total_saved "Total space saved after swap: "
+        fi
+    fi
+fi
+# <=============================================================================>
+#  Report Failures
+# <=============================================================================>
+if [ ${#FAILED_FILES[@]} -gt 0 ]; then
+    output "[WARNING] There were ${#FAILED_FILES[@]} conversion errors:" RED !
+    for failed in "${FAILED_FILES[@]}"; do
+        output " > $failed" RED !
+    done
+    output "" OFF !
+    # We trust the user to look at the log if needed
+    output "Errors logged in: /tmp/videomizer.log" YELLOW
+    # Open in new window
+    if command -v "kitty" &>/dev/null; then
+        output "Opening log in new kitty window..." PURPLE
+        run_external "Videomizer Error Log" "bat /tmp/videomizer.log"
+    fi
+fi
+# <=============================================================================>
+#  Integrity Check
+# <=============================================================================>
+input opt "Do you want to verify the integrity of the output videos? [Y/n] " BLUE !
+# <=============================================================================>
+if [[ "${opt,,}" != "n" ]]; then
+    output "Starting video integrity check..." PURPLE
+    output "> Scanning directory: ${OUT_DIR}" CYAN !
+    output "> Jobs: ${PARALLEL_JOBS}" CYAN !
+    output "> EXT: ${OUT_EXT}" CYAN
+    # Run check_video in parallel on the FINAL output directory
+    find "$OUT_DIR" -type f -iname "*${OUT_EXT}" -print0 | \
+        xargs -0 -P "$PARALLEL_JOBS" -I {} bash -c 'check_video "$1"' _ "{}" &
+    # Monitor
+    monitor "$!"
+    notify "Videomizer" "video-x-generic" "Integrity Check Complete" "Video verification finished."
+    # Check for corrupt files in logs
+    if [ -f /tmp/videomizer_integrity.log ]; then
+        output "[CRITICAL] Some files failed the integrity check!" RED
+        # Since we deleted the individual logs, we trust the user to look at the main log if needed
+        output "Errors logged in: /tmp/videomizer_integrity.log" YELLOW
+        # Open in new window
+        if command -v "kitty" &>/dev/null; then
+            output "Opening log in new kitty window..." PURPLE
+            run_external "Videomizer Integrity Log" "bat /tmp/videomizer_integrity.log"
+        fi
+    else
+        output "All checked files are healthy." GREEN
+        pause
+    fi
+fi
+# <=============================================================================>
+output "Videomizer operation completed!" GREEN
+# <=============================================================================>
+_exit 0
+# <=============================================================================>

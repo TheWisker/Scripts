@@ -1,0 +1,275 @@
+#!/bin/bash
+# <=================================================>
+
+#   ███████╗██╗   ██╗███████╗██╗ ██████╗ ███╗   ██╗
+#   ██╔════╝██║   ██║██╔════╝██║██╔═══██╗████╗  ██║
+#   █████╗  ██║   ██║███████╗██║██║   ██║██╔██╗ ██║
+#   ██╔══╝  ██║   ██║╚════██║██║██║   ██║██║╚██╗██║
+#   ██║     ╚██████╔╝███████║██║╚██████╔╝██║ ╚████║
+#   ╚═╝      ╚═════╝ ╚══════╝╚═╝ ╚═════╝ ╚═╝  ╚═══╝
+
+# <=================================================>
+#                @Author: TheWisker
+# <=================================================>
+#       Stellarch distro software update tool
+# <=================================================>
+#  > Relies on Gityank, Pacman and Paru
+# <=================================================>
+#  [Variables] Logfile & State:
+# <=================================================>
+LOGFILE="/var/log/fusion/$(date +'%Y%m%d_%H%M%S').log"
+# <=================================================>
+declare -A STATUS_MAP
+declare -A WARNING_MAP
+declare -A LOG_MAP
+# <=================================================>
+#  [Imports] Input/output & Utils:
+# <=================================================>
+source "$(dirname "${BASH_SOURCE[0]}")/../lib/inout"
+source "$(dirname "${BASH_SOURCE[0]}")/../lib/utils"
+# <=================================================>
+#  [Functional] Fusion:
+# <=================================================>
+#  Check network connectivity
+# <=================================================>
+check_network() {
+    output "~ Checking if host archlinux.org is reachable\n~ As to assert network connectivity..." YELLOW
+    if ! ping archlinux.org -c 2 -q -W 4; then
+        output "\n> Host archlinux.org is not reachable, thus, host may not have a proper network connection!" RED !
+        return 1
+    fi
+    output "# Network is proper!" GREEN
+}
+# <=================================================>
+#  Analyze log for errors and warnings
+# <=================================================>
+analyze_log() {
+    local name="$1"
+    local logfile="$2"
+    local findings_file="/tmp/fusion_findings_${name}.log"
+    # Grep for keywords with context
+    if grep -inC 2 -E "error|fail|warning" "$logfile" > "$findings_file"; then
+        # Count matches (approximate by blocks or lines)
+        local count=$(grep -c -E "error|fail|warning" "$logfile")
+        WARNING_MAP[$name]=$count
+        LOG_MAP[$name]="$findings_file"
+    else
+        WARNING_MAP[$name]=0
+    fi
+}
+# <=================================================>
+#  Execute update command with logging and analysis
+# <=================================================>
+exec_update() {
+    local name="$1"
+    local cmd="$2"
+    local log_file="/tmp/fusion_${name}.log"
+
+    # Run command piping output to log
+    # We use pipefail to catch errors in the pipeline
+    if { start_spinner "[${name}] Updating"; run_external "Fusion [${name}]" "set -o pipefail; $cmd | tee '$log_file'" || { stop_spinner; return 1; }; stop_spinner; }; then
+        STATUS_MAP[$name]="SUCCESS"
+        analyze_log "$name" "$log_file"
+        output "[${name}] Update completed successfully!" GREEN
+    else
+        STATUS_MAP[$name]="FAILED"
+        analyze_log "$name" "$log_file"
+        output "[${name}] Update failed!" RED
+    fi
+}
+# <=================================================>
+#  Update ClamAv virus signature databases
+# <=================================================>
+ud_clamav() {
+    if ! command -v freshclam &>/dev/null; then STATUS_MAP["ClamAV"]="SKIPPED"; return 0; fi
+    exec_update "ClamAV" "freshclam --quiet"
+}
+# <=================================================>
+#  Update USER and SYSTEM git repositories
+# <=================================================>
+ud_gityank() {
+    # We treat these as separate tasks for better granularity
+    exec_update "GitYank-User" "gityank user"
+    exec_update "GitYank-System" "gityank system"
+}
+# <=================================================>
+#  Update Arch Linux keyring
+# <=================================================>
+ud_archkeyring() {
+    exec_update "ArchKeyring" "pacman -Sy --noconfirm archlinux-keyring"
+}
+# <=================================================>
+#  Update system packages using paru
+# <=================================================>
+ud_packages() {
+    if command -v paru &>/dev/null; then
+        exec_update "Packages" "paru -Syu --noconfirm"
+    else
+        exec_update "Packages" "pacman -Syu --noconfirm"
+    fi
+}
+# <=================================================>
+#  Update Flatpak packages
+# <=================================================>
+ud_flatpak() {
+    if ! command -v flatpak &>/dev/null; then STATUS_MAP["Flatpak"]="SKIPPED"; return 0; fi
+    exec_update "Flatpak" "flatpak update -y"
+}
+# <=================================================>
+#  Update Snap packages
+# <=================================================>
+ud_snap() {
+    if ! command -v snap &>/dev/null; then STATUS_MAP["Snap"]="SKIPPED"; return 0; fi
+    exec_update "Snap" "snap refresh"
+}
+# <=================================================>
+#  Print final report card
+# <=================================================>
+print_report() {
+    output "\n<=================================================>" PURPLE !
+    output "               FUSION UPDATE REPORT" CYAN !
+    output "<=================================================>" PURPLE !
+    local issues_found=0
+    local success_count=0
+    local fail_count=0
+
+    for name in "ClamAV" "GitYank-User" "GitYank-System" "ArchKeyring" "Packages" "Flatpak" "Snap"; do
+        # Get status
+        local stat="${STATUS_MAP[$name]}"
+        # Skip if not set (e.g. if run individually)
+        [ -z "$stat" ] && continue
+
+        local color="WHITE"
+        local warn_msg=""
+
+        case "$stat" in
+            "SUCCESS")
+                color="GREEN"
+                ((success_count++))
+                ;;
+            "FAILED")
+                color="RED"
+                ((fail_count++))
+                ;;
+            "SKIPPED") color="YELLOW";;
+        esac
+
+        # Check warnings
+        local warns=${WARNING_MAP[$name]:-0}
+        if [ $warns -gt 0 ]; then
+            warn_msg=" [${warns} Issues]"
+            issues_found=1
+        fi
+
+        # Print row
+        printf "${COLORS[CYAN]}%-18s${COLORS[OFF]} : ${COLORS[$color]}%-8s${COLORS[YELLOW]}%s${COLORS[OFF]}\n" "$name" "$stat" "$warn_msg" | tee /dev/fd/3
+    done
+    output "<=================================================>\n" PURPLE !
+
+    # Send Notification
+    if [ $fail_count -gt 0 ] || [ $issues_found -eq 1 ]; then
+        notify "Fusion" "software-update-available" "Update Finished" "Success: ${success_count} | Failed: ${fail_count} | Issues: ${issues_found}"
+    else
+        notify "Fusion" "software-update-available" "Update Finished" "All tasks completed successfully."
+    fi
+
+    # Prompt for review if needed
+    if [ $issues_found -eq 1 ]; then
+        input opt "Issues were detected. Review findings? [Y/n] " BLUE !
+        if [[ "${opt,,}" != "n" ]]; then
+            # Aggregate findings
+            local review_file="/tmp/fusion_review.log"
+            echo "--- FUSION UPDATE REVIEW ---" > "$review_file"
+            for name in "${!LOG_MAP[@]}"; do
+                if [ ${WARNING_MAP[$name]:-0} -gt 0 ]; then
+                    echo -e "\n<==== [${name}] Findings ====>\n" >> "$review_file"
+                    cat "${LOG_MAP[$name]}" >> "$review_file"
+                fi
+            done
+            # Open in external kitty
+            run_external "Fusion Review" "bat --style=grid,numbers --color=always '$review_file'; read -p 'Press Enter to close...'"
+        fi
+    fi
+}
+# <=================================================>
+#  [Sequential] Fusion:
+# <=================================================>
+#  Start sudo keepalive process
+# <=================================================>
+sudo_keepalive || _exit 1
+# <=================================================>
+
+trap 'rm -f /tmp/fusion_*.log' EXIT
+
+# Ensure log directory exists
+[[ -d "$(dirname "$LOGFILE")" ]] || sudo mkdir -p "$(dirname "$LOGFILE")"
+
+# <=================================================>
+#  Start logging all output
+# <=================================================>
+log "$LOGFILE"
+# Link latest log
+if sudo ln -sf "$LOGFILE" "$(dirname "$LOGFILE")/latest.log"; then
+    : # Linked successfully
+fi
+
+# <=================================================>
+#  Switch on given command
+# <=================================================>
+case "$1" in
+    update)
+        # Check we have connection
+        check_network || _exit 1
+
+        # Specific target update
+        if [ -n "$2" ]; then
+            case "$2" in
+                clamav) ud_clamav;;
+                gityank) ud_gityank;;
+                archkeyring) ud_archkeyring;;
+                packages) ud_packages;;
+                flatpak) ud_flatpak;;
+                snap) ud_snap;;
+                *) output "Unknown update target '$2'" RED; _exit 1;;
+            esac
+            # Print report for single item too
+            print_report
+        else
+            # Full Update sequence
+            ud_clamav
+            ud_gityank
+            ud_archkeyring
+            ud_packages
+            ud_flatpak
+            ud_snap
+
+            # Show results
+            print_report
+        fi
+    ;;
+    install)
+        # Get parameters as an array of packages
+        shift && pkgs=("$@")
+        if [ ${#pkgs[@]} -eq 0 ]; then
+            output "No packages specified for installation!" RED
+            _exit 1
+        fi
+        # Check we have connection
+        check_network || _exit 1
+        # Install specified packages
+        { start_spinner "[Packages] Installing packages"; paru -Sy --noconfirm "${pkgs[@]}" || { output "[Packages] Failed to install packages!" RED; stop_spinner; _exit 1; }; stop_spinner; }
+        output "[Packages] Installed packages successfully!" GREEN
+    ;;
+    *)
+        output "Usage: fusion {update [target] | install <packages>}" CYAN
+        output "Targets: clamav, gityank, archkeyring, packages, flatpak, snap" BLUE
+        output "Default 'update' runs all available targets." BLUE
+        _exit 1
+    ;;
+esac
+# <=================================================>
+_exit 0
+# <=================================================>
+
+
+# gh extension upgrade --all # as user

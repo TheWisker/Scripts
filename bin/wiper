@@ -1,0 +1,268 @@
+#!/bin/bash
+# <=======================================>
+
+#   ██╗    ██╗██╗██████╗ ███████╗██████╗
+#   ██║    ██║██║██╔══██╗██╔════╝██╔══██╗
+#   ██║ █╗ ██║██║██████╔╝█████╗  ██████╔╝
+#   ██║███╗██║██║██╔═══╝ ██╔══╝  ██╔══██╗
+#   ╚███╔███╔╝██║██║     ███████╗██║  ██║
+#    ╚══╝╚══╝ ╚═╝╚═╝     ╚══════╝╚═╝  ╚═╝
+
+# <=======================================>
+#            @Author: TheWisker
+# <=======================================>
+#   Interactive cleaner for common trash
+# <=======================================>
+#  [Imports] Input/Output & Utils & Fzflib:
+# <=======================================>
+source "$(dirname "${BASH_SOURCE[0]}")/../lib/inout"
+source "$(dirname "${BASH_SOURCE[0]}")/../lib/utils"
+source "$(dirname "${BASH_SOURCE[0]}")/../lib/fzflib"
+# <=======================================>
+#  [Configuration] Targets:
+# <=======================================>
+# > Format: "type:glob_pattern"
+# <=======================================>
+# > Types: 'd' (directory), 'f' (file)
+# <=======================================>
+TARGETS=(
+    "d:node_modules"
+    "d:__pycache__"
+    "d:__trash__"
+    "d:.Trash*"
+    "d:.venv"
+    "d:build"
+    "d:.pdi"
+    "f:*.o"
+    "f:.env"
+    "f:*.log"
+)
+# <=======================================>
+#  [Variables] Title:
+# <=======================================>
+TITLE="
+██╗    ██╗██╗██████╗ ███████╗██████╗
+██║    ██║██║██╔══██╗██╔════╝██╔══██╗
+██║ █╗ ██║██║██████╔╝█████╗  ██████╔╝
+██║███╗██║██║██╔═══╝ ██╔══╝  ██╔══██╗
+╚███╔███╔╝██║██║     ███████╗██║  ██║
+ ╚══╝╚══╝ ╚═╝╚═╝     ╚══════╝╚═╝  ╚═╝"
+# <=======================================>
+#  [Functional] Wiper:
+# <=======================================>
+#  Generate fd arguments based on TARGETS
+# <=======================================>
+get_fd_args() {
+    local path="$1"
+    local cmd=("fd" "--hidden" "--no-ignore" "--absolute-path" "--color=always" "--hyperlink=always")
+    # Build regex from TARGETS
+    local regex_parts=()
+    # Loop through targets
+    for target in "${TARGETS[@]}"; do
+        # Extract pattern part
+        local pattern="${target#*:}"
+        # Escape dots
+        pattern="${pattern//./\\.}"
+        # Replace glob * with .*
+        pattern="${pattern//\*/.*}"
+        # Replace glob ? with .
+        pattern="${pattern//\?/.}"
+        # Set anchors as to do exact matches
+        regex_parts+=("^${pattern}$")
+    done
+    # Join with | for regex OR
+    local full_regex=$(IFS="|"; echo "${regex_parts[*]}")
+    # Add regex to command
+    # Single quotes to avoid shell expansion issues in eval
+    cmd+=("'${full_regex}'")
+    # Execute du -sh for each result to get size
+    # Output format will be: SIZE\tPATH
+    cmd+=("." "$path" "--exec" "du" "-sh" "{}")
+    # Return arguments string
+    printf "%q " "${cmd[@]}"
+}
+# <=======================================>
+#  [Sequential] Wiper:
+# <=======================================>
+#  Preview mode handling
+# <=======================================>
+if [ "$1" == "--preview" ]; then
+    preview "$2"; exit 0;
+fi
+# <=======================================>
+#  Print title
+# <=======================================>
+output "$TITLE" PURPLE
+# <=======================================>
+#  Check dependencies
+# <=======================================>
+check_packages "fd" "fzf" "xdg-open:xdg-utils" "glow" "eza" "pdftotext:poppler" "bsdtar:libarchive" "bat" "ffmpeg" "du:coreutils" "identify:imagemagick"
+# <=======================================>
+#  Set search path
+# <=======================================>
+SEARCH_PATH="${1:-$(pwd)}"
+# <=======================================>
+#  Optionally override targets
+# <=======================================>
+if [ -n "$2" ]; then
+    IFS=',' read -r -a TARGETS <<< "$2"
+fi
+# <=======================================>
+#  Output summary before running
+# <=======================================>
+output "Target path: ${SEARCH_PATH}" BLUE
+output "Target patterns: ${#TARGETS[@]} defined" BLUE
+pause
+# <=======================================>
+#  Initialize Fzflib Environment
+# <=======================================>
+fzflib_init "$SEARCH_PATH"
+# <=======================================>
+#  Get search arguments
+# <=======================================>
+FD_CMD=$(get_fd_args "$SEARCH_PATH")
+# <=======================================>
+#  Setup Caching for Performance
+# <=======================================>
+ERR_FILE="$(mktemp)"
+CACHE_FILE="$(mktemp)"
+trap '[[ -n $FD_PID ]] && kill -9 $FD_PID 2>/dev/null; rm -f "$CACHE_FILE" "$ERR_FILE"' EXIT
+(
+    if eval "$FD_CMD" > "$CACHE_FILE" 2> "$ERR_FILE"; then
+        notify "Wiper" "dialog-information" "Search Finished" "Found $(wc -l < "$CACHE_FILE") items."
+    else
+        notify "Wiper" "dialog-error" "Search Failed" "Check Wiper output for details."
+    fi
+) &
+FD_PID=$!
+# <=======================================>
+#  Run selection
+# <=======================================>
+#  > Filter Logic:
+#    - Input: streamed via tail from cache file (dynamic updates)
+#    - Unique & Sort: Triggered manually to read cache file (blocking but disk-free)
+# <=======================================>
+#  > --ansi: Enable processing of ANSI color codes
+#  > --multi: Enable multi-selection (TAB to toggle)
+#  > --cycle: Enable cyclic scrolling
+#  > --marker="X ": Custom selection marker
+#  > --style=full: Use full style (borders etc)
+#  > --color=dark: Dark color scheme
+#  > --smart-case: Case-insensitive match unless uppercase used
+#  > --info=inline: Show info line inline with query
+#  > --padding 1,2: Add padding to the window
+#  > --pointer=">": Custom pointer character
+#  > --scroll-off 3: Keep 3 lines context when scrolling
+#  > --ghost 'Search': Ghost text in input
+#  > --delimiter='\t': Use tab as field delimiter (matches du output)
+#  > --border=rounded: Rounded border style
+#  > --prompt="Wiper> ": Custom prompt string
+#  > --preview-window=right:60%: Show preview on right, taking 60% width
+#  > --preview="...": Command to preview selected items
+#  > --input-label '<< Filter >>': Label for input box
+#  > --border-label '<< Wiper >>': Label for main border
+#  > --header-label '<< Keybinds >>': Label for header
+#  > --color '...': Custom color definitions
+#  > --bind 'ctrl-s...': Read cache, sort by size, and display
+#  > --bind 'ctrl-r...': Read cache raw (reset to discovery order)
+#  > --header="...": Keybinding help text
+#  > --bind 'focus...': Update preview label with selected filename
+#  > --bind 'result...': Update result count label
+#  > --bind 'ctrl-u...': Read cache, filter nested items (unique), and display
+# <=======================================>
+#  We use tail --pid so tail terminates when the background fd process finishes
+# <=======================================>
+SELECTED_ITEMS="$( \
+    tail -f --pid=$FD_PID "$CACHE_FILE" 2>/dev/null | fzf \
+    --ansi \
+    --multi \
+    --cycle \
+    --style=full \
+    --color=dark \
+    --smart-case \
+    --info=inline \
+    --padding 1,2 \
+    --marker='X ' \
+    --pointer='>' \
+    --scroll-off 3 \
+    --ghost 'Search' \
+    --delimiter='\t' \
+    --border=rounded \
+    --prompt='->_<> ' \
+    --preview-window=right:60% \
+    --preview="$0 --preview {2}" \
+    --input-label '<< Filter >>' \
+    --border-label '<< Wiper >>' \
+    --header-label '<< Keybinds >>' \
+    --color 'border:#555555,label:#dddddd' \
+    --color 'list-border:#4b6e54,list-label:#a3d9a5' \
+    --color 'input-border:#805555,input-label:#f4bbbb' \
+    --color 'header-border:#4a76a8,header-label:#a1c4f0' \
+    --color 'preview-border:#5e5ebf,preview-label:#c0c0ff' \
+    --bind "ctrl-s:reload(sort -rh \"${CACHE_FILE}\")+change-prompt(->_<S> )" \
+    --bind "ctrl-r:reload(command cat \"${CACHE_FILE}\")+change-prompt(->_<> )" \
+    --header="TAB: Select | ENTER: Delete Selected | ^S: Sort | ^U: Unique | ^R: Reset" \
+    --bind 'focus:+transform-preview-label:[ -n {2} ] && printf "<< Previewing [%s] >>" {2}' \
+    --bind 'result:transform-list-label:[ -z "$FZF_QUERY" ] && echo "<< $FZF_MATCH_COUNT items >>" || echo "<< $FZF_MATCH_COUNT matches >>"' \
+    --bind "ctrl-u:reload(sort -k2 \"${CACHE_FILE}\" | awk -F'\t' 'prev==\"\" || index(\$2, prev \"/\") != 1 {print; prev=\$2}' | sort -rh)+change-prompt(->_<U> )"
+)"
+# <=======================================>
+#  Check if anything was selected
+# <=======================================>
+if [ -z "$SELECTED_ITEMS" ]; then
+    output "No items selected -> Exiting" YELLOW
+    _exit 0
+fi
+# <=======================================>
+#  Convert to array and extract paths
+# <=======================================>
+ITEMS_TO_DELETE=()
+while IFS=$'\t' read -r size path; do
+    [ -n "$path" ] && ITEMS_TO_DELETE+=("$path")
+done <<< "$SELECTED_ITEMS"
+# <=======================================>
+#  Print items to delete
+# <=======================================>
+output "You have selected the following items for DELETION:" BLUE
+for item in "${ITEMS_TO_DELETE[@]}"; do
+    output "> ${item}" CYAN !
+done
+output "\nTotal items: ${#ITEMS_TO_DELETE[@]}" PURPLE
+# <=======================================>
+#  Prompt user to confirm deletion
+# <=======================================>
+input opt "Are you sure you want to PERMANENTLY delete these items? [y/N] " RED !
+# <=======================================>
+if [[ "${opt,,}" == "y" ]]; then
+    SIZE_DELETED=0
+    output "Deleting..." RED
+    # Loop through items to delete
+    for item in "${ITEMS_TO_DELETE[@]}"; do
+        # Ensure we are not deleting something obviously wrong
+        if [[ "$item" == "/" || "$item" == "$HOME" ]]; then
+            output "SKIPPING (SAFEGUARD): ${item}" YELLOW
+            continue
+        fi
+        # Check if item still exists for handling nested deletions
+        if [[ ! -e "$item" ]]; then
+            output "SKIPPING (DELETED): ${item}" YELLOW
+            continue
+        fi
+        SIZE=$(stat -c %s "$item")
+        # Remove item
+        if rm -fr "$item"; then
+            SIZE_DELETED=$(( SIZE_DELETED + SIZE ))
+            output "Deleted: ${item}" GREEN !
+        else
+            output "Failed: ${item}" RED !
+        fi
+    done
+    output "\nCleanup complete! ($(numfmt --to=iec --suffix=B --format="%.2f" $SIZE_DELETED))" GREEN
+    notify "Wiper" "user-trash" "Cleanup Complete" "Deleted $(numfmt --to=iec --suffix=B --format="%.2f" $SIZE_DELETED)."
+    pause
+else
+    output "Operation cancelled." YELLOW
+fi
+# <=======================================>
+_exit 0
+# <=======================================>

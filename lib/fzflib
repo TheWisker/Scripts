@@ -1,0 +1,144 @@
+#!/bin/bash
+# <=============================================>
+
+#   ███████╗███████╗███████╗██╗     ██╗██████╗
+#   ██╔════╝╚══███╔╝██╔════╝██║     ██║██╔══██╗
+#   █████╗    ███╔╝ █████╗  ██║     ██║██████╔╝
+#   ██╔══╝   ███╔╝  ██╔══╝  ██║     ██║██╔══██╗
+#   ██║     ███████╗██║     ███████╗██║██████╔╝
+#   ╚═╝     ╚══════╝╚═╝     ╚══════╝╚═╝╚═════╝
+
+# <=============================================>
+#               @Author: TheWisker
+# <=============================================>
+#              FZF Shared Utilites
+# <=============================================>
+#  [Imports] Utils:
+# <=============================================>
+source "$(dirname "${BASH_SOURCE[0]}")/utils" # Relative sourcing
+# <=============================================>
+#  [Functional] Fzflib:
+# <=============================================>
+#  Initialize the library environment
+# <=============================================>
+fzflib_init() {
+    # Create directory for cache
+    mkdir -p "${HOME}/.cache/fzflib"
+    export FZFLIB_CACHE_DIR="${HOME}/.cache/fzflib"
+    # Set cleanup trap (or not as to use them whole session)
+    # trap 'rm -fr "$FZFLIB_CACHE_DIR"' EXIT SIGINT SIGTERM
+    # Start thumbnail warmer
+    thumbnail_warmer "$1"
+}
+# <=============================================>
+#  Generates the preview thumbnail for a video
+# <=============================================>
+mkthumbnail() {
+    local file="$1"
+    local t1 t2 t3 t4
+    # Generate unique id based on filename and set cache file
+    local hash="$(echo -n "$(basename "$file")$(stat -c%s "$file" 2>/dev/null || echo "0")" | md5sum | cut -d' ' -f1)"
+    local cache_file="${FZFLIB_CACHE_DIR}/${hash}.jpg"
+    if [ ! -f "$cache_file" ]; then
+        # Get duration of the file in seconds
+        local duration=$(ffprobe -v error -show_entries format=duration -of default=noprint_wrappers=1:nokey=1 "$file")
+        # Get percentage times using the duration
+        read t1 t2 t3 t4 <<< $(echo "$duration" | awk '{printf "%.2f %.2f %.2f %.2f", $1*0.15, $1*0.25, $1*0.50, $1*0.85}')
+        # Generate thumbnail and display it
+        ffmpeg -hide_banner -nostdin -loglevel panic \
+        -ss "$t1" -i "$file" \
+        -ss "$t2" -i "$file" \
+        -ss "$t3" -i "$file" \
+        -ss "$t4" -i "$file" \
+        -filter_complex \
+        "[0:v]scale=512:-2[v0]; \
+        [1:v]scale=512:-2[v1]; \
+        [2:v]scale=512:-2[v2]; \
+        [3:v]scale=512:-2[v3]; \
+        [v0][v1]hstack=inputs=2[top]; \
+        [v2][v3]hstack=inputs=2[bot]; \
+        [top][bot]vstack=inputs=2" \
+        -frames:v 1 -f image2 "$cache_file" 2>/dev/null
+    fi
+    # Return cache file
+    [ -f "$cache_file" ] && echo "$cache_file" || return 1
+    return 0
+}
+# <=============================================>
+#  Start running thumbnail warmer
+# <=============================================>
+thumbnail_warmer() {
+    local search_path="${1:-.}"
+    # Guard to not run more than once
+    [ -n "$WARMER_PID" ] && return 0
+    # Get PID of main script (parent)
+    local parent_pid=$$
+    # Launch subshell in background
+    (
+        # Set lowest CPU priority
+        renice -n 19 -p $$ >/dev/null 2>&1
+        # Set lowest IO priority
+        ionice -c 3 -p $$ >/dev/null 2>&1
+        # Using fd list all videos in path and make thumbnails for them
+        fd --type f --no-ignore --absolute-path --color=never --follow -e mp4 -e mkv -e mov -e avi -e webm -e flv -e wmv -e mpg -e mpeg -e m4v -e ts -e mts -e 3gp -e ogv . "$search_path" | while read -r file; do
+            # Dead Man's Switch
+            if ! kill -0 "$parent_pid" 2>/dev/null; then
+                exit 0
+            fi
+            # Generate the thumbnail if needed
+            mkthumbnail "$file" >/dev/null
+            sleep 0.1
+        done
+    ) &>/dev/null &
+    # Get PID of background process
+    WARMER_PID=$!
+}
+# <=============================================>
+#  Previews a file using different tools
+# <=============================================>
+preview() {
+    local file="$1"
+    # Always clear last image
+    [ -n "$KITTY_WINDOW_ID" ] && kitty +kitten icat --transfer-mode=memory --clear --stdin=no || true
+    # Get metadata of file
+    local mime="$(file --mime-type --brief "$file")"
+    local size=$(numfmt --to=iec-i --suffix=B --format="%.1f" $(stat -c%s "$file"))
+    local info_text="\033[1;34mTYPE:\033[0m ${mime} | \033[1;33mSIZE:\033[0m ${size}"
+    # If its an image or video, we try to get extra metadata
+    if [[ "$mime" == image/* ]]; then
+        local dim=$(identify -format "%wx%h" "$file" 2>/dev/null)
+        [ -n "$dim" ] && info_text="${info_text} | \033[1;32mDIM:\033[0m ${dim}"
+    elif [[ "$mime" == video/* ]]; then
+        local width height duration="$(ffprobe -v error -show_entries format=duration -of default=noprint_wrappers=1:nokey=1 -sexagesimal "$file" 2>/dev/null)"
+        IFS=, read width height <<< "$(ffprobe -v error -select_streams v:0 -show_entries stream=width,height -of csv=p=0 "$file" 2>/dev/null)"
+        [ -n "$width" ] && info_text="${info_text} | \033[1;32mDIM:\033[0m ${width}x${height}"
+        [ -n "$duration" ] && info_text="${info_text} | \033[1;35mLEN:\033[0m ${duration%.*}"
+    fi
+    # Print metadata header
+    echo -e "\n$info_text\n"
+    # Compute shifted dimensions for preview
+    local _FZF_PREVIEW_TOP=$((FZF_PREVIEW_TOP + 3))
+    local _FZF_PREVIEW_LINES=$((FZF_PREVIEW_LINES - 3))
+    # Preview using different tools for different filetypes
+    case "$mime" in
+        text/html) glow --line-numbers "$file";;
+        image/*) [ -n "$KITTY_WINDOW_ID" ] && kitty +kitten icat --transfer-mode=memory --stdin=no --scale-up=no --align=center --place ${FZF_PREVIEW_COLUMNS}x${_FZF_PREVIEW_LINES}@${FZF_PREVIEW_LEFT}x${_FZF_PREVIEW_TOP} "$file" || echo "Image preview requires running in kitty...";;
+        video/*)
+            if [ -n "$KITTY_WINDOW_ID" ]; then
+                # Create image and get its path
+                local cache_file="$(mkthumbnail "$file")" || { echo "Failed to make video thumbnail..."; exit 1; }
+                # Show image using kitty
+                kitty +kitten icat --transfer-mode=memory --stdin=no --scale-up=no --align=center --place ${FZF_PREVIEW_COLUMNS}x${_FZF_PREVIEW_LINES}@${FZF_PREVIEW_LEFT}x${_FZF_PREVIEW_TOP} "$cache_file"
+            else
+                echo "Video preview requires running in kitty..."
+            fi
+            ;;
+        inode/directory|inode/symlink) eza -T --all --group-directories-first --sort=filename --hyperlink --icons=always --color=always --level=3 "$file";;
+        application/pdf) pdftotext -l 3 "$file" /dev/stdout | bat --style=header-filesize,grid,rule,numbers,snip --color=always --decorations=always  --squeeze-blank --paging=never;;
+        application/zip|application/gzip|application/x-bzip2|application/x-xz|application/vnd.rar|application/x-7z-compressed) bsdtar -tf "$file";;
+        *) bat --style=changes,header-filesize,grid,rule,numbers,snip --color=always --decorations=always --squeeze-blank --paging=never "$file" 2>/dev/null || echo "No preview available...";;
+    esac
+    # On success
+    return 0
+}
+# <=============================================>

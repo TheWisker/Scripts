@@ -1,0 +1,189 @@
+#!/bin/bash
+# <====================================================>
+
+#   ██████╗ ███████╗███████╗ ██████╗ ██████╗ ████████╗
+#   ██╔══██╗██╔════╝██╔════╝██╔═══██╗██╔══██╗╚══██╔══╝
+#   ██████╔╝█████╗  ███████╗██║   ██║██████╔╝   ██║
+#   ██╔══██╗██╔══╝  ╚════██║██║   ██║██╔══██╗   ██║
+#   ██║  ██║███████╗███████║╚██████╔╝██║  ██║   ██║
+#   ╚═╝  ╚═╝╚══════╝╚══════╝ ╚═════╝ ╚═╝  ╚═╝   ╚═╝
+
+# <====================================================>
+#                  @Author: TheWisker
+# <====================================================>
+#    Interactive File Sorter using FZF & XDG-Open
+# <====================================================>
+#  [Imports] Input/Output & Utils & Fzflib:
+# <====================================================>
+source "$(dirname "${BASH_SOURCE[0]}")/../lib/inout"
+source "$(dirname "${BASH_SOURCE[0]}")/../lib/utils"
+source "$(dirname "${BASH_SOURCE[0]}")/../lib/fzflib"
+# <====================================================>
+#  [Variables] Title:
+# <====================================================>
+TITLE="
+██████╗ ███████╗███████╗ ██████╗ ██████╗ ████████╗
+██╔══██╗██╔════╝██╔════╝██╔═══██╗██╔══██╗╚══██╔══╝
+██████╔╝█████╗  ███████╗██║   ██║██████╔╝   ██║
+██╔══██╗██╔══╝  ╚════██║██║   ██║██╔══██╗   ██║
+██║  ██║███████╗███████║╚██████╔╝██║  ██║   ██║
+╚═╝  ╚═╝╚══════╝╚══════╝ ╚═════╝ ╚═╝  ╚═╝   ╚═╝"
+# <====================================================>
+#  [Sequential] Resort:
+# <====================================================>
+#  Preview Call
+# <====================================================>
+if [[ "$1" == "--preview" ]]; then
+    preview "$2"; exit 0;
+fi
+# <====================================================>
+#  Move Call
+# <====================================================>
+if [[ "$1" == "--move" ]]; then
+    # Get file, destiny and relative root of file
+    file="$2" dest="$3" root="$4" undo_log="$5"
+    # Get real destiny route
+    destpath="${dest}/${file#$root/}"
+    # Create destiny directory
+    mkdir -p "$(dirname "$destpath")"
+    # Move file to destiny without overwriting
+    if mv -n "$file" "$destpath"; then
+        # Log undo action: DEST|ORIG only if move succeeded
+        echo "${destpath}|${file}" >> "$undo_log"
+    fi
+    exit 0
+fi
+# <====================================================>
+#  Undo Call
+# <====================================================>
+if [[ "$1" == "--undo" ]]; then
+    undo_log="$2"
+    # Check if log is empty
+    [ -s "$undo_log" ] || exit 0
+    # Read last line
+    last_action="$(tail -n 1 "$undo_log")"
+    dest="${last_action%|*}"
+    orig="${last_action#*|}"
+    # Move back
+    if [ -f "$dest" ]; then
+        mv -n "$dest" "$orig"
+        # Remove empty dir if we left one
+        rmdir -p "$(dirname "$dest")" 2>/dev/null
+    fi
+    # Remove last line from log
+    sed -i '$d' "$undo_log"
+    exit 0
+fi
+# <====================================================>
+#  Validate dependencies
+# <====================================================>
+check_packages "fd" "fzf" "xdg-open:xdg-utils" "glow" "eza" "pdftotext:poppler" "bsdtar:libarchive" "bat" "ffmpeg" "identify:imagemagick" "sed"
+# <====================================================>
+#  Get Input Path (Directory)
+# <====================================================>
+if [ -z "$1" ] || [ -d "$1" ]; then
+    IN_DIR="$(cd "${1:-.}" && pwd)"
+else
+    output "Input directory '$1' is not valid!" RED
+    _exit 1
+fi
+# <====================================================>
+#  Sorting Directories Names
+# <====================================================>
+KEEP_NAME="${2:-keep}"
+DELETE_NAME="${3:-delete}"
+# <====================================================>
+#  Setup Sorting Directories & Undo Log
+# <====================================================>
+DIR_KEEP="${IN_DIR}/${KEEP_NAME}"
+DIR_DELETE="${IN_DIR}/${DELETE_NAME}"
+UNDO_LOG="$(mktemp)"
+trap 'rm -f "$UNDO_LOG"' EXIT
+# <====================================================>
+#  Print Title
+# <====================================================>
+output "$TITLE" PURPLE
+# <====================================================>
+#  Print Info
+# <====================================================>
+output "Starting Resort..." PURPLE
+output "> Source: ${IN_DIR}" CYAN !
+output "> Keep:   ${DIR_KEEP}" CYAN !
+output "> Delete: ${DIR_DELETE}" CYAN
+pause
+# <====================================================>
+#  Create Sorting Directories
+# <====================================================>
+mkdir -p "$DIR_KEEP"
+mkdir -p "$DIR_DELETE"
+# <====================================================>
+#  Initialize Fzflib Environment
+# <====================================================>
+fzflib_init "${IN_DIR}"
+# <====================================================>
+#  Define Search Command
+# <====================================================>
+# We exclude the sort directories to prevent recursion loops
+# <====================================================>
+export FD_CMD="fd --type f --hidden --no-ignore --follow --exclude '${KEEP_NAME}' --exclude '${DELETE_NAME}' . '${IN_DIR}'"
+# <====================================================>
+#  Run FZF Loop
+# <====================================================>
+#  --bind 'enter': Open with xdg-open (detached)
+#  --bind 'ctrl-a': Move to KEEP and reload
+#  --bind 'ctrl-d': Move to DELETE and reload
+#  --bind 'ctrl-z': Undo last move and reload
+# <====================================================>
+eval "$FD_CMD" | fzf \
+    --ansi \
+    --cycle \
+    --algo=v2 \
+    --extended \
+    --tabstop 4 \
+    --style=full \
+    --color=dark \
+    --smart-case \
+    --padding 1,2 \
+    --info=inline \
+    --scheme=path \
+    --scroll-off 3 \
+    --filepath-word \
+    --ghost 'Search' \
+    --border=rounded \
+    --prompt '->_<> ' \
+    --preview-window right:60% \
+    --input-label '<< Input >>' \
+    --preview="$0 --preview {}" \
+    --border-label '<< RESORT >>' \
+    --header-label '<< Controls >>' \
+    --tiebreak=length,pathname,begin \
+    --color 'border:#555555,label:#dddddd' \
+    --color 'list-border:#4b6e54,list-label:#a3d9a5' \
+    --color 'input-border:#805555,input-label:#f4bbbb' \
+    --color 'header-border:#4a76a8,header-label:#a1c4f0' \
+    --color 'preview-border:#5e5ebf,preview-label:#c0c0ff' \
+    --bind "enter:execute-silent(xdg-open {} &>/dev/null &)" \
+    --header "ENTER: Open | ^A: Keep | ^D: Delete | ^Z: Undo | ESC: Quit" \
+    --bind "ctrl-a:execute($0 --move {} '${DIR_KEEP}' '${IN_DIR}' '${UNDO_LOG}')+reload($FD_CMD)" \
+    --bind "ctrl-d:execute($0 --move {} '${DIR_DELETE}' '${IN_DIR}' '${UNDO_LOG}')+reload($FD_CMD)" \
+    --bind "ctrl-z:execute($0 --undo '${UNDO_LOG}')+reload($FD_CMD)" \
+    --bind 'result:transform-list-label:[ -z "$FZF_QUERY" ] && echo "<< $FZF_MATCH_COUNT items >>" || echo "<< $FZF_MATCH_COUNT matches for [$FZF_QUERY] >>"'
+# <====================================================>
+#  Calculate Summary
+# <====================================================>
+count_keep="$(find "$DIR_KEEP" -type f | wc -l)"
+count_del="$(find "$DIR_DELETE" -type f | wc -l)"
+[ "$count_keep" -gt 0 ] && size_keep="$(du -sh "$DIR_KEEP" 2>/dev/null | cut -f1)"
+[ "$count_del" -gt 0 ] && size_del="$(du -sh "$DIR_DELETE" 2>/dev/null | cut -f1)"
+count="$(eval "$FD_CMD" | wc -l)"
+# <====================================================>
+#  Display & Notify Summary
+# <====================================================>
+output "Sorting session finished." PURPLE
+output "> Kept: ${count_keep} (${size_keep:-0B})" GREEN !
+output "> Deleted: ${count_del} (${size_del:-0B})" RED !
+output "> Remaining: ${count}" BLUE
+notify "Resort" "folder-open" "Session Finished" "Kept: ${count_keep} (${size_keep:-0B}) | Deleted: ${count_del} (${size_del:-0B}) | Remaining: ${count}"
+pause
+_exit 0
+# <====================================================>

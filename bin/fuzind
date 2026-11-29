@@ -1,0 +1,169 @@
+#!/bin/bash
+# <================================================>
+
+#   ███████╗██╗   ██╗███████╗██╗███╗   ██╗██████╗
+#   ██╔════╝██║   ██║╚══███╔╝██║████╗  ██║██╔══██╗
+#   █████╗  ██║   ██║  ███╔╝ ██║██╔██╗ ██║██║  ██║
+#   ██╔══╝  ██║   ██║ ███╔╝  ██║██║╚██╗██║██║  ██║
+#   ██║     ╚██████╔╝███████╗██║██║ ╚████║██████╔╝
+#   ╚═╝      ╚═════╝ ╚══════╝╚═╝╚═╝  ╚═══╝╚═════╝
+
+# <================================================>
+#                @Author: TheWisker
+# <================================================>
+#                Fuzzy Find Script
+# <================================================>
+#  Arguments:
+# <================================================>
+#  > $1: Path to search in
+#  > $2: Internal operation type, should be empty
+# <================================================>
+#  [Imports] Input/output & Utils & Fzflib:
+# <================================================>
+source "$(dirname "${BASH_SOURCE[0]}")/../lib/inout"
+source "$(dirname "${BASH_SOURCE[0]}")/../lib/utils"
+source "$(dirname "${BASH_SOURCE[0]}")/../lib/fzflib"
+# <================================================>
+#  [Variables] Title & Colors for fd:
+# <================================================>
+TITLE="
+███████╗██╗   ██╗███████╗██╗███╗   ██╗██████╗
+██╔════╝██║   ██║╚══███╔╝██║████╗  ██║██╔══██╗
+█████╗  ██║   ██║  ███╔╝ ██║██╔██╗ ██║██║  ██║
+██╔══╝  ██║   ██║ ███╔╝  ██║██║╚██╗██║██║  ██║
+██║     ╚██████╔╝███████╗██║██║ ╚████║██████╔╝
+╚═╝      ╚═════╝ ╚══════╝╚═╝╚═╝  ╚═══╝╚═════╝"
+# <================================================>
+export LS_COLORS='
+ di=38;5;121:   # directories
+ ln=38;5;51:    # symlinks
+ pi=38;5;208:   # pipes
+ so=38;5;213:   # sockets
+ bd=38;5;141:   # block devices
+ cd=38;5;141:   # char devices
+ ex=38;5;82:    # executables
+ fi=38;5;250:   # regular files
+ '
+# <================================================>
+#  [Functional] Fuzind:
+# <================================================>
+#  Delete a file asking for confirmation
+# <================================================>
+safe_delete() {
+    local file="$1"
+    local cache="$2"
+    echo "$file" > ~/.cache/out
+    # Ask for confirmation using gum
+    if gum confirm "¿Delete permanenty?" --affirmative "Yes" --negative "No" --default=false; then
+        # Delete file
+        if rm -fr "$file"; then
+            cat "$cache" | grep -vF "$file" > "${cache}.tmp" 2>/dev/null && mv "${cache}.tmp" "$cache"
+            gum style --foreground 212 "File deleted."
+            sleep 0.5
+        fi
+    else
+        gum style --foreground 245 "Operation cancelled."
+        sleep 0.5
+    fi
+}
+# <================================================>
+#  Runs fuzzy finder using fd and fzf
+# <================================================>
+fuzzy_find() {
+    local path="${1:-$HOME}"
+    #  Setup Caching for Performance
+    ERR_FILE="$(mktemp)"
+    CACHE_FILE="$(mktemp)"
+    trap '[[ -n $FD_PID ]] && kill -9 $FD_PID 2>/dev/null; rm -f "$CACHE_FILE" "$ERR_FILE"' EXIT
+    (
+        if fd --hidden --no-ignore --absolute-path --follow --color=always --hyperlink=always . "$path" > "$CACHE_FILE" 2> "$ERR_FILE"; then
+            notify "Fuzind" "dialog-information" "Search Finished" "Found $(wc -l < "$CACHE_FILE") items."
+        else
+            notify "Fuzind" "dialog-error" "Search Failed" "Check Fuzind output for details."
+        fi
+    ) &
+    FD_PID=$!
+    # Export as to use it in fzf
+    export -f safe_delete
+    # Run search command
+    local selection="$( \
+        tail -f --pid=$FD_PID "$CACHE_FILE" 2>/dev/null | fzf \
+        --ansi \
+        --multi \
+        --algo=v2 \
+        --extended \
+        --tabstop 4 \
+        --style=full \
+        --color=dark \
+        --smart-case \
+        --marker='X ' \
+        --padding 1,2 \
+        --info=inline \
+        --pointer='>' \
+        --scheme=path \
+        --scroll-off 3 \
+        --filepath-word \
+        --ghost 'Search' \
+        --border=rounded \
+        --prompt '->_<> ' \
+        --expect=ctrl-c,esc \
+        --preview "$0 {} preview" \
+        --preview-window right:60% \
+        --input-label '<< Select >>' \
+        --header-label '<< Keybinds >>' \
+        --tiebreak=length,pathname,begin \
+        --border-label '<< Fuzzy Finder >>' \
+        --color 'border:#555555,label:#dddddd' \
+        --color 'list-border:#4b6e54,list-label:#a3d9a5' \
+        --color 'input-border:#805555,input-label:#f4bbbb' \
+        --color 'header-border:#4a76a8,header-label:#a1c4f0' \
+        --color 'preview-border:#5e5ebf,preview-label:#c0c0ff' \
+        --bind 'enter:execute-silent(xdg-open {} &>/dev/null &)' \
+        --bind 'ctrl-e:execute-silent(xdg-open "$(dirname {})" &>/dev/null &)' \
+        --bind 'focus:+transform-preview-label:[ -n {} ] && printf "<< Previewing [%s] >>" {}' \
+        --header='ENTER: Open | ^E: Open Dir | TAB: Select | ^D: Delete | ESC: Continue | ^C: Exit' \
+        --bind "ctrl-d:execute(bash -c 'safe_delete \"\$1\" \"\$2\"' -- {} \"${CACHE_FILE}\")+reload(command cat \"${CACHE_FILE}\")" \
+        --bind 'result:transform-list-label:[ -z "$FZF_QUERY" ] && echo "<< $FZF_MATCH_COUNT items >>" || echo "<< $FZF_MATCH_COUNT matches for [$FZF_QUERY] >>"'
+    )"
+    #  Check exit reason
+    [[ "$(head -n1 <<< "$selection")" == "ctrl-c" ]] && { output "Fzf selection aborted" YELLOW; return 1; }
+    echo "$(tail -n +2 <<< "$selection")"
+    return 0
+}
+# <======================================================>
+#  [Sequential] Fuzind:
+# <======================================================>
+#  Run this part only if script is executed, not sourced
+# <======================================================>
+if [[ "${BASH_SOURCE[0]}" == "${0}" ]]; then
+# <======================================================>
+if [[ "${2:-find}" == "preview" ]]; then
+    preview "$1"; exit 0;
+fi
+# <======================================================>
+#  Print Title
+# <======================================================>
+output "$TITLE" PURPLE
+# <======================================================>
+#  Print Info
+# <======================================================>
+output "Starting Fuzind..." PURPLE
+output "> Target: ${1}" CYAN
+pause
+# <======================================================>
+#  Validate dependencies
+# <======================================================>
+check_packages "fd" "fzf" "xdg-open:xdg-utils" "glow" "eza" "pdftotext:poppler" "bsdtar:libarchive" "bat" "ffmpeg" "identify:imagemagick" "gum"
+# <======================================================>
+#  Initialize Fzflib Environment
+# <======================================================>
+fzflib_init "$1"
+# <======================================================>
+#  Run Finder
+# <======================================================>
+fuzzy_find "$1"
+# <======================================================>
+output "" OFF !; _exit 0
+# <======================================================>
+fi
+# <======================================================>

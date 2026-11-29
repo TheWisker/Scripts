@@ -1,0 +1,218 @@
+#!/bin/bash
+# <=======================================>
+
+#   ██╗   ██╗████████╗██╗██╗     ███████╗
+#   ██║   ██║╚══██╔══╝██║██║     ██╔════╝
+#   ██║   ██║   ██║   ██║██║     ███████╗
+#   ██║   ██║   ██║   ██║██║     ╚════██║
+#   ╚██████╔╝   ██║   ██║███████╗███████║
+#    ╚═════╝    ╚═╝   ╚═╝╚══════╝╚══════╝
+
+# <=======================================>
+#            @Author: TheWisker
+# <=======================================>
+#            General Utilities
+# <=======================================>
+#  [Imports] Input/Output:
+# <=======================================>
+source "$(dirname "${BASH_SOURCE[0]}")/inout" # Relative sourcing
+# <=======================================>
+#  [Variables] TrapStack:
+# <=======================================>
+declare -A TRAP_STACK
+# <=======================================>
+#  [Functional] Utils:
+# <=======================================>
+#  Pause until the user to presses ENTER
+# <=======================================>
+pause() {
+    local pause
+    # Hide cursor
+    tput civis
+    input pause "Press ENTER to continue..." BLUE !
+    # Show cursor
+    tput cnorm
+}
+# <=======================================>
+#  Check for packages and install if missing
+# <=======================================>
+check_packages() {
+    local missing=()
+    # Loop trough arguments
+    for arg in "$@"; do
+        # Parse binary and package
+        if [[ "$arg" == *":"* ]]; then
+            binary="${arg%%:*}"
+            package="${arg##*:}"
+        else
+            binary="$arg"
+            package="$arg"
+        fi
+        # Check if binary is installed
+        if ! command -v "$binary" &>/dev/null; then
+            output "Required package '${package}' not installed!" RED
+            missing+=("$package")
+        fi
+    done
+    # If there are missing packages
+    if [ ${#missing[@]} -gt 0 ]; then
+        # Ask user to install them
+        input opt "Do you want to install required packages? [y/N] " BLUE !
+        if [[ "${opt,,}" == "y" ]]; then
+            command -v "paru" &>/dev/null && { paru -Syu "${missing[@]}" && return 0; } || { sudo pacman -Syu "${missing[@]}" && return 0; }
+        fi
+        _exit 1
+    fi
+    return 0
+}
+# <=======================================>
+#  Get maximum length of a multiline text
+# <=======================================>
+get_max_length() {
+    local text="$1" max=0 line
+    # Loop trough lines
+    while IFS= read -r line; do
+        # Check if length of line is greater than max
+        (( ${#line} > max )) && max=${#line}
+    done <<< "$text"
+    echo "$max"
+}
+# <=======================================>
+#  Center text in some width using spaces
+# <=======================================>
+center_text() {
+    local text="$1" width="$2"
+    local total_pad left_pad right_pad
+    # Get real size without escape codes
+    local size="$(printf '%s' "$text" | sed "s/$(printf '\033')\\[[0-9;]*[a-zA-Z]//g; s/\\\\033\\[[0-9;]*[a-zA-Z]//g; s/\\\\e\\[[0-9;]*[a-zA-Z]//g")"
+    size="${#size}"
+    # Return early if width is less than text length
+    (( size >= width )) && { printf '%s' "$text"; return 0; }
+    # Compute paddings
+    total_pad=$((width - size))
+    left_pad=$((total_pad / 2))
+    right_pad=$((total_pad - left_pad))
+    # Return text with paddings
+    printf '%*s%s%*s' "$left_pad" '' "$text" "$right_pad" ''
+}
+# <=======================================>
+#  Center text in some width using spaces
+# <=======================================>
+center_text_block() {
+    local text="$1" width="$2"
+    local total_pad left_pad right_pad
+    # Get length of longest line
+    local size="$(get_max_length "$text")"
+    # Return early if width is less than text length
+    (( size >= width )) && { printf '%s' "$text"; return 0; }
+    # Compute paddings
+    total_pad=$((width - size))
+    left_pad=$((total_pad / 2))
+    # Return text with paddings
+    while IFS= read -r line; do
+        printf '%*s%s\n' "$left_pad" '' "$line"
+    done <<< "$text"
+}
+# <=======================================>
+#  Start a process to keep sudo alive
+# <=======================================>
+sudo_keepalive() {
+    # Return if keepalive already running
+    [[ -n "$SUDO_PID" ]] && return 0
+    # Update credentials
+    if ! sudo -v; then
+        output "Sudo authentication failed!" RED
+        return 1
+    fi
+    # Process that keeps sudo alive (subshell)
+    ( while true; do sudo -n true; sleep 10; done ) &
+    SUDO_PID=$!
+    # Kill process on exit (trap)
+    trap 'kill $SUDO_PID 2>/dev/null' EXIT
+    return 0
+}
+# <=======================================>
+#  Run code in an external kitty window
+# <=======================================>
+run_external() {
+    local title="$1" cmd="$2"
+    local exit_file="$(mktemp)"
+    # Run Kitty in the background
+    kitty_pid=$(
+        (
+            kitty --title "$title" bash -c "source \"$(dirname "${BASH_SOURCE[0]}")/utils\"; source \"$(dirname "${BASH_SOURCE[0]}")/inout\"; $cmd; echo \$? > \"$exit_file\"; echo \"\"; pause" &>/dev/null &
+            echo $!
+        )
+    )
+    # Wait for Kitty window to die
+    start_spinner "Waiting for external window to close"
+    while kill -0 "$kitty_pid" 2>/dev/null; do
+        sleep 0.5
+    done
+    stop_spinner
+    # Retrive the command exit code
+    local code=1
+    if [[ -f "$exit_file" ]]; then
+        code="$(cat "$exit_file")"
+        rm -f "$exit_file"
+    else
+        code=130
+    fi
+    return $code
+}
+# <=======================================>
+#  Get relative time between two timestamps
+# <=======================================>
+get_relative_time() {
+    # Get timestamps, second defaults to now
+    local T1=$1 T2=${2:-$(date +%s)}
+    # Get absolute diff in seconds
+    local diff=$(( T2 >= T1 ? T2 - T1 : T1 - T2 ))
+    # Get smallest category
+    if (( diff < 60 )); then # Seconds
+        printf '%ss' $diff
+    elif (( diff < 3600 )); then # Minutes
+        printf '%sm' $(( diff / 60 ))
+    elif (( diff < 86400 )); then # Hours
+        printf '%sh' $(( diff / 3600 ))
+    elif (( diff < 604800 )); then # Days
+        printf '%sd' $(( diff / 86400 ))
+    elif (( diff < 2592000 )); then # Weeks
+        printf '%sw' $(( diff / 604800 ))
+    elif (( diff < 31536000 )); then # Months
+        printf '%sM' $(( diff / 2592000 ))
+    else # Years
+        printf '%sy' $(( diff / 31536000 ))
+    fi
+}
+# <=======================================>
+#  Non-overwritting trap implementation
+# <=======================================>
+trap() {
+    local cmd="$1"; shift;
+    local signals=("$@")
+    # Loop trough signals
+    for sig in "${signals[@]}"; do
+        # Normalize the signal
+        local sigkey=${sig#SIG}
+        # Check if signal has already registered cmds
+        if [ -z "${TRAP_STACK[$sigkey]}" ]; then
+            TRAP_STACK[$sigkey]="$cmd"
+        else
+            TRAP_STACK[$sigkey]="${TRAP_STACK[$sigkey]}; ${cmd}"
+        fi
+        # Use real trap command
+        builtin trap "${TRAP_STACK[$sigkey]}" "$sig"
+    done
+}
+# <=======================================>
+#  Exit function with closing message
+# <=======================================>
+_exit() {
+    local code=$1
+    # Print closing message
+    output "Closing (${code})..." PURPLE
+    # Exit with code
+    builtin exit $code
+}
+# <=======================================>

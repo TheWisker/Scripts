@@ -1,0 +1,184 @@
+#!/bin/bash
+# <===========================================================>
+
+#    ██████╗ ██████╗ ████████╗██╗███╗   ███╗██╗   ██╗███████╗
+#   ██╔═══██╗██╔══██╗╚══██╔══╝██║████╗ ████║██║   ██║██╔════╝
+#   ██║   ██║██████╔╝   ██║   ██║██╔████╔██║██║   ██║███████╗
+#   ██║   ██║██╔═══╝    ██║   ██║██║╚██╔╝██║██║   ██║╚════██║
+#   ╚██████╔╝██║        ██║   ██║██║ ╚═╝ ██║╚██████╔╝███████║
+#    ╚═════╝ ╚═╝        ╚═╝   ╚═╝╚═╝     ╚═╝ ╚═════╝ ╚══════╝
+
+# <===========================================================>
+#                     @Author: TheWisker
+# <===========================================================>
+#        Optimizes the system with whatever it may need
+# <===========================================================>
+#  [Imports] Input/Output & Utils:
+# <===========================================================>
+source "$(dirname "${BASH_SOURCE[0]}")/../lib/inout"
+source "$(dirname "${BASH_SOURCE[0]}")/../lib/utils"
+# <===========================================================>
+#  [Sequential] Optimus:
+# <===========================================================>
+#  Redirect all output to systemd-cat for journaling
+# <===========================================================>
+exec > >(systemd-cat -t optimus) 2>&1
+# <===========================================================>
+#  Switch on scope
+# <===========================================================>
+case "$1" in
+    user)
+        # <===================================================>
+        output "Starting User Optimization..." PURPLE
+        # <===================================================>
+        #  Compact notmuch's database
+        # <===================================================>
+        if command -v notmuch &>/dev/null; then
+            output "Compacting notmuch database..." BLUE
+            notmuch compact
+        fi
+        # <===================================================>
+        #  Clean user journal
+        # <===================================================>
+        output "Vacuuming user journal..." BLUE
+        journalctl --user --vacuum-size=100M --vacuum-time=14d
+        # <===================================================>
+        #  User cache cleanup
+        # <===================================================>
+        output "Cleaning user cache (~/.cache)..." BLUE
+        [ -d ~/.cache ] && find ~/.cache -type f -mtime +14 -delete
+        [ -d ~/.cache ] && find ~/.cache -type d -empty -delete
+        # <===================================================>
+        #  Trash cleanup
+        # <===================================================>
+        output "Cleaning Trash..." BLUE
+        if [ -d ~/Trash ]; then
+            # Delete second-level directories and files in Trash older than 60 days
+            find ~/Trash -mindepth 2 -maxdepth 2 -mtime +60 -exec rm -rf {} +
+            # Delete empty directories in Trash
+            find ~/Trash -mindepth 2 -type d -empty -delete
+        fi
+        # <===================================================>
+        #  Clean downloads folder
+        # <===================================================>
+        output "Cleaning Downloads..." BLUE
+        if [ -d ~/Downloads ] && [ -d ~/Trash ]; then
+            mkdir -p ~/Trash/Downloads
+            # Move top-level directories and files older than 30 days to Trash/Downloads
+            find ~/Downloads -mindepth 1 -maxdepth 1 -mtime +30 -exec mv -nt ~/Trash/Downloads {} +
+            # Delete empty first-level directories in Downloads
+            find ~/Downloads -mindepth 1 -maxdepth 1 -type d -empty -delete
+        fi
+        # <===================================================>
+        #  Font cache optimization
+        # <===================================================>
+        output "Optimizing font cache..." BLUE
+        fc-cache -fv
+        # <===================================================>
+        #  PIP cache cleanup (>250MB)
+        # <===================================================>
+        if command -v pip &>/dev/null; then
+            pip_cache=$(pip cache dir)
+            if [ -d "$pip_cache" ] && [ $(du -sm "$pip_cache" | cut -f1) -gt 250 ]; then
+                output "Purging PIP cache..." YELLOW
+                pip cache purge
+            fi
+        fi
+        # <===================================================>
+        #  NPM cache cleanup (>250MB)
+        # <===================================================>
+        if command -v npm &>/dev/null; then
+            npm_cache=$(npm config get cache)
+            if [ -d "$npm_cache" ] && [ $(du -sm "$npm_cache" | cut -f1) -gt 250 ]; then
+                output "Purging NPM cache..." YELLOW
+                npm cache clean --force
+            fi
+        fi
+        # <===================================================>
+        #  Cargo registry cleanup (>250MB)
+        # <===================================================>
+        if command -v cargo &>/dev/null; then
+            cargo_cache="${HOME}/.cargo/registry"
+            if [ -d "$cargo_cache" ] && [ $(du -sm "$cargo_cache" | cut -f1) -gt 250 ]; then
+                output "Purging Cargo registry..." YELLOW
+                rm -fr "$cargo_cache"
+            fi
+        fi
+        # <===================================================>
+        #  Micro editor backups cleanup
+        # <===================================================>
+        output "Cleaning micro backups..." BLUE
+        [ -d ~/.config/micro/backups ] && find ~/.config/micro/backups -type f -mtime +60 -delete
+        # <===================================================>
+        #  Update desktop database
+        # <===================================================>
+        output "Updating desktop database..." BLUE
+        update-desktop-database ~/.local/share/applications
+        # <===================================================>
+        output "User optimization finished." GREEN
+        # <===================================================>
+        ;;
+    system)
+        # <===================================================>
+        #  Check permissions
+        # <===================================================>
+        if [[ "$EUID" -ne 0 ]]; then
+            output "System optimization must be run as root!" RED
+            _exit 1
+        fi
+        # <===================================================>
+        output "Starting System Optimization..." PURPLE
+        # <===================================================>
+        #  Clean system journal
+        # <===================================================>
+        output "Vacuuming system journal..." BLUE
+        journalctl --vacuum-size=100M --vacuum-time=14d
+        # <===================================================>
+        #  System cache cleanup
+        # <===================================================>
+        output "Cleaning system temporary files (/tmp)..." BLUE
+        find /tmp -type f -mtime +7 -delete
+        find /tmp -type d -empty -delete
+        # <===================================================>
+        #  Clean /var/tmp
+        # <===================================================>
+        output "Cleaning /var/tmp..." BLUE
+        find /var/tmp -type f -mtime +30 -delete
+        find /var/tmp -type d -empty -delete
+        # <===================================================>
+        #  System cache cleanup with systemd
+        # <===================================================>
+        output "Running systemd-tmpfiles clean..." BLUE
+        systemd-tmpfiles --clean
+        # <===================================================>
+        #  Remove unused Flatpak runtimes
+        # <===================================================>
+        if command -v flatpak &>/dev/null; then
+            output "Pruning unused Flatpak runtimes..." YELLOW
+            flatpak uninstall --unused -y
+        fi
+        # <===================================================>
+        #  Docker system prune
+        # <===================================================>
+        if command -v docker &>/dev/null; then
+            output "Pruning Docker system..." YELLOW
+            docker system prune -f
+        fi
+        # <===================================================>
+        #  Font cache optimization
+        # <===================================================>
+        output "Optimizing system font cache..." BLUE
+        fc-cache -fv --system-only
+        # <===================================================>
+        #  Clean old logs for other apps
+        # <===================================================>
+        output "Cleaning old logs in /var/log..." BLUE
+        find /var/log -type f -name "*.log" -mtime +60 -delete
+        # <===================================================>
+        output "System optimization finished." GREEN
+        # <===================================================>
+    ;;
+esac
+# <===========================================================>
+_exit 0
+# <===========================================================>

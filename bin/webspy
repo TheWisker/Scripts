@@ -1,0 +1,341 @@
+#!/bin/bash
+# <=====================================================>
+
+#   ██╗    ██╗███████╗██████╗ ███████╗██████╗ ██╗   ██╗
+#   ██║    ██║██╔════╝██╔══██╗██╔════╝██╔══██╗╚██╗ ██╔╝
+#   ██║ █╗ ██║█████╗  ██████╔╝███████╗██████╔╝ ╚████╔╝
+#   ██║███╗██║██╔══╝  ██╔══██╗╚════██║██╔═══╝   ╚██╔╝
+#   ╚███╔███╔╝███████╗██████╔╝███████║██║        ██║
+#    ╚══╝╚══╝ ╚══════╝╚═════╝ ╚══════╝╚═╝        ╚═╝
+
+# <=====================================================>
+#                  @Author: TheWisker
+# <=====================================================>
+#                Webpage Change Monitor
+# <=====================================================>
+#  [Imports] Input/Output & Utils:
+# <=====================================================>
+source "$(dirname "${BASH_SOURCE[0]}")/../lib/inout"
+source "$(dirname "${BASH_SOURCE[0]}")/../lib/utils"
+# <=====================================================>
+#  [Variables] Title, Separator & Paths:
+# <=====================================================>
+TITLE="
+██╗    ██╗███████╗██████╗ ███████╗██████╗ ██╗   ██╗
+██║    ██║██╔════╝██╔══██╗██╔════╝██╔══██╗╚██╗ ██╔╝
+██║ █╗ ██║█████╗  ██████╔╝███████╗██████╔╝ ╚████╔╝
+██║███╗██║██╔══╝  ██╔══██╗╚════██║██╔═══╝   ╚██╔╝
+╚███╔███╔╝███████╗██████╔╝███████║██║        ██║
+ ╚══╝╚══╝ ╚══════╝╚═════╝ ╚══════╝╚═╝        ╚═╝"
+# <=====================================================>
+SEPARATOR="|"
+# <=====================================================>
+CACHE_DIR="${HOME}/.cache/webspy"
+# <=====================================================>
+LOCKS_DIR="${CACHE_DIR}/locks"
+PAGES_DIR="${CACHE_DIR}/pages"
+REMOTES="${CACHE_DIR}/remotes"
+TIMEOUT="${CACHE_DIR}/timeout"
+COOKIES_DIR="${CACHE_DIR}/cookies"
+# <=====================================================>
+#  [Functional] Webspy:
+# <=====================================================>
+#  Initialize directories and remotes
+# <=====================================================>
+init() {
+    mkdir -p "$CACHE_DIR" "$LOCKS_DIR" "$PAGES_DIR" "$COOKIES_DIR"
+    [ ! -f "$REMOTES" ] && touch "$REMOTES"
+    return 0
+}
+# <=====================================================>
+#  Hash a URL to get a unique ID
+# <=====================================================>
+get_id() {
+    echo -n "$1" | md5sum | awk '{print $1}'
+    return 0
+}
+# <=====================================================>
+#  Set timeout persistently
+# <=====================================================>
+set_timeout() {
+    local timeout
+    input timeout "Timeout: " BLUE !
+    [ -z "$timeout" ] || [[ ! "$timeout" =~ ^[0-9]+$ ]] || [ "$timeout" -le 0 ] && return 1
+    echo "$timeout" > "$TIMEOUT"
+    return 0
+}
+# <=====================================================>
+#  Get currently configured timeout
+# <=====================================================>
+get_timeout() {
+    [ -f "$TIMEOUT" ] && [ -s "$TIMEOUT" ] && cat "$TIMEOUT" && return 0
+    echo "120"
+    return 0
+}
+# <=====================================================>
+#  Add an entry
+# <=====================================================>
+add_entry() {
+    local url selector cookies
+    # Ask for Url
+    input url "URL: " BLUE !
+    [ -z "$url" ] && return 1
+    # Ask for Selector and Cookies
+    input selector "CSS Selector?: " BLUE !
+    while true; do
+        input cookies "Cookies (Id)?: " BLUE !
+        [ -z "$cookies" ] || [ -f "${COOKIES_DIR}/${cookies}" ]  && break
+        output "\nInexistent cookies id..." YELLOW;
+    done
+    # Append entry to file
+    echo "${url}${SEPARATOR}${selector:-_}${SEPARATOR}${cookies:-_}" >> "$REMOTES"
+    output "Entry added." GREEN
+    return 0
+}
+# <=====================================================>
+#  Add some cookies
+# <=====================================================>
+add_cookies() {
+    local id path
+    # Ask for Id and Path
+    input id "Id: " BLUE !
+    [ -z "$id" ] && return 1
+    input path "Path: " BLUE !
+    [ -z "$path" ] && return 1
+    # Check if file
+    if [ -f "$path" ]; then
+        cp "$path" "${COOKIES_DIR}/${id}"
+        output "Cookies imported." GREEN
+    else
+        output "Cookies file not found!" RED
+        return 1
+    fi
+    return 0
+}
+# <=====================================================>
+#  Remove entries using FZF
+# <=====================================================>
+remove_entry() {
+    # Check if there are any entries
+    [ ! -s "$REMOTES" ] && { output "There are no entries to remove..." YELLOW; return 0; }
+    # Get entries to remove
+    local entries="$(
+        cat "$REMOTES" | fzf \
+        --ansi \
+        --multi \
+        --cycle \
+        --with-nth 1 \
+        --style=full \
+        --color=dark \
+        --smart-case \
+        --info=inline \
+        --padding 1,2 \
+        --marker='X ' \
+        --pointer='>' \
+        --scroll-off 3 \
+        --ghost 'Search' \
+        --border=rounded \
+        --prompt='->_<> ' \
+        --delimiter="$SEPARATOR" \
+        --input-label '<< Filter >>' \
+        --header-label '<< Keybinds >>' \
+        --border-label '<< WebSpy Entries >>' \
+        --color 'border:#555555,label:#dddddd' \
+        --header="TAB: Select | ENTER: Remove Selected" \
+        --color 'list-border:#4b6e54,list-label:#a3d9a5' \
+        --color 'input-border:#805555,input-label:#f4bbbb' \
+        --color 'header-border:#4a76a8,header-label:#a1c4f0' \
+        --bind 'result:transform-list-label:[ -z "$FZF_QUERY" ] && echo "<< $FZF_MATCH_COUNT items >>" || echo "<< $FZF_MATCH_COUNT matches >>"'
+    )"
+    # Check if empty
+    [ -z "$entries" ] && { output "No items selected..." YELLOW; return 0; }
+    # Remove selected entries
+    grep -vFxf <(echo "$entries") "$REMOTES" > "${REMOTES}.tmp"
+    [ -f "${REMOTES}.tmp" ] && mv "${REMOTES}.tmp" "$REMOTES"
+    output "Entries removed!" GREEN
+    return 0
+}
+# <=====================================================>
+#  Remove cookies using FZF
+# <=====================================================>
+remove_cookies() {
+    # Check if there are any cookies
+    [ -z "$(ls -A "$COOKIES_DIR")" ] && { output "There are no cookies to remove..." YELLOW; return 0; }
+    # Get cookies to remove
+    local cookies="$(
+        ls -A "$COOKIES_DIR" | fzf \
+        --ansi \
+        --multi \
+        --cycle \
+        --style=full \
+        --color=dark \
+        --smart-case \
+        --info=inline \
+        --padding 1,2 \
+        --marker='X ' \
+        --pointer='>' \
+        --scroll-off 3 \
+        --ghost 'Search' \
+        --border=rounded \
+        --prompt='->_<> ' \
+        --input-label '<< Filter >>' \
+        --header-label '<< Keybinds >>' \
+        --border-label '<< WebSpy Cookies >>' \
+        --color 'border:#555555,label:#dddddd' \
+        --header="TAB: Select | ENTER: Remove Selected" \
+        --color 'list-border:#4b6e54,list-label:#a3d9a5' \
+        --color 'input-border:#805555,input-label:#f4bbbb' \
+        --color 'header-border:#4a76a8,header-label:#a1c4f0' \
+        --bind 'result:transform-list-label:[ -z "$FZF_QUERY" ] && echo "<< $FZF_MATCH_COUNT items >>" || echo "<< $FZF_MATCH_COUNT matches >>"'
+    )"
+    # Check if empty
+    [ -z "$cookies" ] && { output "No items selected..." YELLOW; return 0; }
+    # Remove selected cookies
+    while IFS= read -r cookie; do
+        rm -f "${COOKIES_DIR}/${cookie}" &>/dev/null
+    done <<< "$cookies"
+    output "Cookies removed!" GREEN
+    return 0
+}
+# <=====================================================>
+#  Check a single site
+# <=====================================================>
+check_site() {
+    local url="$1" selector="$2" cookies="$3" id="$(get_id "$url")"
+    local old_file="${PAGES_DIR}/${id}" new_file="${PAGES_DIR}/${id}.new"
+    local lock_file="${LOCKS_DIR}/${id}"
+    # Check lock file
+    [ -f "$lock_file" ] && return 0
+    # Build curl command
+    local cmd=("curl" "-s" "-L" "--max-time" "10")
+    [ -f "${COOKIES_DIR}/${cookies}" ] && cmd+=("-b" "${COOKIES_DIR}/${cookies}")
+    cmd+=("$url")
+    # Fetch page content
+    local content="$("${cmd[@]}")" || return 1 # Fail silently (network error)
+    # Filter with selector, if any
+    if [[ "$selector" != "_" ]]; then
+        content="$(echo "$content" | pup "$selector" 2>/dev/null)"
+    fi
+    output "Downloaded <${url}>" YELLOW !
+    # Save content to new file
+    echo "$content" > "$new_file"
+    # Check if first run for url
+    if [ ! -f "$old_file" ]; then
+        mv "$new_file" "$old_file"
+        return 0
+    fi
+    # Compare new file with old file
+    if ! cmp -s "$old_file" "$new_file"; then
+        touch "$lock_file"
+        output "Dynamic <${url}>" RED !
+        notify "WebSpy" "network-transmit-receive" "Change Detected" "Site: ${url}"
+        # Handle popup interface
+        (
+            # Show diff in external window
+            run_external "WebSpy Alert" "output 'Change detected in: ${url}' RED; delta '$old_file' '$new_file'; output '\nReview complete. Close window to ack.' BLUE; pause;"
+            # Update file and remove lock
+            mv "$new_file" "$old_file"
+            rm -f "$lock_file"
+        ) &
+    else
+        output "Static <${url}>" GREEN !
+        # No change, cleanup
+        rm -f "$new_file"
+    fi
+    return 0
+}
+# <=====================================================>
+#  Monitor Loop
+# <=====================================================>
+monitor() {
+    # Remove leftovers
+    rm -f "${LOCKS_DIR}"/*
+    local timeout="$(get_timeout)"
+    # Set trap to remove locks on exit
+    trap 'rm -f "${LOCKS_DIR}"/*' EXIT
+    # Set trap to manage forced termination
+    trap 'stop_spinner; output "Stopping..." RED; _exit 0' INT TERM
+    output "Starting Monitor (${timeout}s)..." PURPLE
+    while true; do
+        stop_spinner
+        while IFS="$SEPARATOR" read -r url selector cookies; do
+            [ -z "$url" ] && continue
+            check_site "$url" "$selector" "$cookies"
+        done < "$REMOTES"
+        start_spinner "Waiting"
+        sleep $timeout
+    done
+    return 0
+}
+# <=====================================================>
+#  [Sequential] Webspy:
+# <=====================================================>
+#  Validate dependencies
+# <=====================================================>
+check_packages "curl" "pup" "delta" "fzf"
+# <=====================================================>
+#  Initalize Webspy environment
+# <=====================================================>
+init
+# <=====================================================>
+#  Check argument for skipping menu
+# <=====================================================>
+if [ -n "$1" ]; then
+    case "$1" in
+        monitor) output "$TITLE" PURPLE; monitor;;
+        *) output "Invalid argument!" RED; _exit 1;;
+    esac
+    _exit 0
+fi
+# <=====================================================>
+#  Main Menu
+# <=====================================================>
+while true; do
+    clear
+    # <=====================================================>
+    #  Print Title
+    # <=====================================================>
+    output "$TITLE" PURPLE
+    # <=====================================================>
+    #  Print Status
+    # <=====================================================>
+    output "Current Entries ($(cat "$REMOTES" | wc -l)):" BLUE
+    while IFS="$SEPARATOR" read -r url selector cookies; do
+        output "> Url<${url}> Selector<${selector}> Cookies<${cookies}>" BLUE !
+    done < "$REMOTES"
+    [ -s "$REMOTES" ] && output "" OFF !
+    # <===================================== ================>
+    output "Current Cookies ($(ls "$COOKIES_DIR" | wc -l)):" BLUE
+    for cookies in "${COOKIES_DIR}/"*; do
+        [ -f "${cookies}" ] || continue
+        output "> $(basename "$cookies")" BLUE !
+    done
+    [ -n "$(ls -A "$COOKIES_DIR")" ] && output "" OFF !
+    # <=====================================================>
+    #  Print Menu
+    # <=====================================================>
+    output "WebSpy Menu:" PURPLE
+    output "> [±E] Add/Remove Entry" CYAN !
+    output "> [±C] Add/Remove Cookies" CYAN !
+    output "> [T] Change Timeout ($(get_timeout)s)" CYAN !
+    output "> [M] Start Monitor" CYAN !
+    output "> [Q] Exit" CYAN
+    # <=====================================================>
+    input opt "Select: " BLUE !
+    # <=====================================================>
+    #  Switch on option
+    # <=====================================================>
+    case "${opt,,}" in
+        +e) add_entry || output "Aborted..." RED; pause;;
+        -e) remove_entry || output "Aborted..." RED; pause;;
+        +c) add_cookies || output "Aborted..." RED; pause;;
+        -c) remove_cookies || output "Aborted..." RED; pause;;
+        t) set_timeout || output "Aborted..." RED; pause;;
+        m) monitor;;
+        q) _exit 0;;
+        *) output "Invalid option." YELLOW; sleep 1;;
+    esac
+done
+# <=====================================================>
+_exit 0
+# <=====================================================>

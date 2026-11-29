@@ -1,0 +1,1204 @@
+#!/bin/bash
+# <====================================================>
+
+#    ██████╗██████╗ ██╗   ██╗██████╗ ████████╗ █████╗
+#   ██╔════╝██╔══██╗╚██╗ ██╔╝██╔══██╗╚══██╔══╝██╔══██╗
+#   ██║     ██████╔╝ ╚████╔╝ ██████╔╝   ██║   ███████║
+#   ██║     ██╔══██╗  ╚██╔╝  ██╔═══╝    ██║   ██╔══██║
+#   ╚██████╗██║  ██║   ██║   ██║        ██║   ██║  ██║
+#    ╚═════╝╚═╝  ╚═╝   ╚═╝   ╚═╝        ╚═╝   ╚═╝  ╚═╝
+
+# <====================================================>
+#                  @Author: TheWisker
+# <====================================================>
+#                 Cryptographic Manager
+# <====================================================>
+#  [Imports] Input/Output & Utils:
+# <====================================================>
+source "$(dirname "$(realpath "${BASH_SOURCE[0]}")")/../lib/inout"
+source "$(dirname "$(realpath "${BASH_SOURCE[0]}")")/../lib/utils"
+# <====================================================>
+#  [Variables] Title, Separator & Paths:
+# <====================================================>
+TITLE='
+ ██████╗██████╗ ██╗   ██╗██████╗ ████████╗ █████╗
+██╔════╝██╔══██╗╚██╗ ██╔╝██╔══██╗╚══██╔══╝██╔══██╗
+██║     ██████╔╝ ╚████╔╝ ██████╔╝   ██║   ███████║
+██║     ██╔══██╗  ╚██╔╝  ██╔═══╝    ██║   ██╔══██║
+╚██████╗██║  ██║   ██║   ██║        ██║   ██║  ██║
+ ╚═════╝╚═╝  ╚═╝   ╚═╝   ╚═╝        ╚═╝   ╚═╝  ╚═╝'
+# <====================================================>
+SEPARATOR='|'
+# <====================================================>
+CONFIG="${HOME}/.config/crypta"
+# <====================================================>
+LOGFILE="${CONFIG}/audit.log"
+REGISTRY="${CONFIG}/vaults.reg"
+SIGN_DIR="${CONFIG}/signatures"
+ERROR_FILE="${CONFIG}/errors.log"
+VENV_DIR="${HOME}/.cache/crypta/venv"
+# <====================================================>
+FSCRYPTS=()
+# <====================================================>
+#  [Functional] Crypta:
+# <====================================================>
+#  Log to audit file
+# <====================================================>
+audit_log() {
+    echo "[$(date '+%Y-%m-%d %H:%M:%S')] ${1}" >> "$LOGFILE"
+}
+# <====================================================>
+#  Print the title with its centered subtitle
+# <====================================================>
+title() {
+    output "$TITLE" PURPLE
+    output "$(center_text 'Cryptography Manager' "$(get_max_length "$TITLE")")" PURPLE
+}
+# <====================================================>
+#  Get the path in a more visually appealing way
+# <====================================================>
+pretty_path() {
+    local path="$1"
+    path="${path/#$HOME/\~}"
+    path="${path/#\/run\/media\/$USER/\<\<}"
+    echo "$path"
+    return 0
+}
+# <====================================================>
+#  Open a vault
+# <====================================================>
+open() {
+    local type="$1" sv2="$2" sv3="$3"
+    # Switch on type
+    case "${type,,}" in
+        gocryptfs) mkdir -p "$sv3"; gocryptfs "$sv2" "$sv3" || return 1;;
+        fscrypt) fscrypt unlock "$sv3" || return 1;;
+    esac
+    return 0
+}
+# <====================================================>
+#  Close a vault
+# <====================================================>
+close() {
+    local type="$1" sv3="$2"
+    # Switch on type
+    case "${type,,}" in
+        gocryptfs) fusermount3 -u "$sv3" 2>/dev/null || return 1;;
+        fscrypt) fscrypt lock "$sv3" 2>/dev/null || return 1;;
+    esac
+    return 0
+}
+# <====================================================>
+#  Check if a vault is open
+# <====================================================>
+is_open() {
+    local type="$1" sv3="$2"
+    # Switch on type
+    case "${type,,}" in
+        gocryptfs) mountpoint -q "$sv3" 2>/dev/null && return 0;;
+        fscrypt) fscrypt status "$sv3" 2>/dev/null | grep -q 'Unlocked:\s*Yes' && return 0;;
+    esac
+    return 1
+}
+# <====================================================>
+#  Loop util we can close a vault
+# <====================================================>
+ensure_close() {
+    local type="$1" sv1="$2" sv2="$3" sv3="$4" timeout="${5:-0}"
+    # Get hash of vault and check if already watched
+    local hash="$(echo -n "${type}${sv1}${sv2}${sv3}" | sha256sum | awk '{print $1}')"
+    local lockfile="/tmp/crypta_${hash}.lock"
+    # Kill process if already one watching same vault
+    [[ -f "$lockfile" ]] && kill -9 "$(cat "$lockfile")" 2>/dev/null
+    # Execute in background
+    (
+        # Remove PID tracker
+        trap 'rm -f "$lockfile" &>/dev/null' EXIT
+        # Wait specified timeout
+        sleep $timeout
+        # Loop until closed
+        while true; do
+            # Check if already closed
+            is_open "$type" "$sv3" || break
+            # Attempt to close it
+            close "$type" "$sv3" && {
+                notify 'Crypta' 'dialog-password' 'Vault closed' "${sv3}";
+                [[ "${type,,}" == 'gocryptfs' ]] && rmdir "$sv3" 2>/dev/null; break;
+            }
+            sleep 2
+        done
+        return 0
+    ) &
+    # Store PID
+    echo $! > "$lockfile"
+    return 0
+}
+# <====================================================>
+#  Scan all mounts for FSCrypt vaults
+# <====================================================>
+fscrypt_scan() {
+    # Guard against scanning more than once per session
+    [[ $SCANNED -eq 1 ]] && return 0 || SCANNED=1
+    # Get FSCrypt compatible mounts
+    local mounts=($(findmnt -n -l -t 'ext4,f2fs,ubifs' -o TARGET))
+    # Loop over compatible mounts
+    for mnt in "${mounts[@]}"; do
+        # Only scan if FSCrypt is initialized there
+        if [[ -d "${mnt}/.fscrypt" ]]; then
+            start_spinner "Scanning for FScrypt vaults ($(pretty_path "$mnt"))"
+            declare -A edirs
+            # Search, in mount boundary, for folders, that have the E (Encrypted) attribute
+            local -a vaults
+            mapfile -t vaults < <(fd -u --type dir --one-file-system -j $(nproc) -d 8 \
+            -E 'cache' -E '.cache' -E '.git' -E 'node_modules' -E '.venv' -E '__pycache__' -E '__trash__' -E '.Trash*' \
+            . "$mnt" -X lsattr -d 2>/dev/null | awk '/^[-a-zA-Z]*E/ {print $2}')
+            # Map all encrypted directories
+            for vault in "${vaults[@]}"; do
+                edirs["$vault"]=1
+            done
+            # Filter parent vs child vaults in memory
+            for vault in "${vaults[@]}"; do
+                # Native bash parameter expansion replacing $(dirname "$vault")
+                local parent="${vault%/*}"; [[ -z "$parent" ]] && parent='/'
+                # Check hash map for parent existence as encrypted dir
+                if [[ -z "${edirs[$parent]}" ]]; then
+                    FSCRYPTS+=( "$vault" )
+                fi
+            done
+            # Clean up
+            unset edirs
+        fi
+        stop_spinner
+    done
+    return 0
+}
+# <====================================================>
+#  Initalize Python Venv and PyHanko
+# <====================================================>
+init_venv() {
+    # Check if venv exists
+    if [[ ! -d "$VENV_DIR" ]]; then
+        # Initialize venv
+        start_spinner 'Creating Python virtual environment'
+        mkdir -p "$VENV_DIR"; python -m venv "$VENV_DIR" >/dev/null 2>> "$ERROR_FILE" || { stop_spinner; output 'Failed to setup Python virtual environment!' RED; return 1; }
+        stop_spinner
+    fi
+    # Check if pyhanko package exists
+    if [[ ! -f "${VENV_DIR}/bin/pyhanko" ]]; then
+        # Install PyHanko to venv
+        start_spinner 'Installing PyHanko in Python virtual environment'
+        "${VENV_DIR}/bin/pip" install pyhanko-cli >/dev/null 2>> "$ERROR_FILE" || { stop_spinner; output 'Failed to install PyHanko in Python virtual environment!' RED; return 1; }
+        stop_spinner
+    fi
+    return 0
+}
+# <====================================================>
+#  Prompt the user to select a vault using FZF
+# <====================================================>
+select_vault() {
+    local status="${1:-all}"
+    local filter="${2:-all}"
+    local type sv1 sv2 sv3
+    # Prompt user to select vault with fzf
+    local vault="$(
+        {
+            # Get all GoCryptFS vaults
+            sed "s/^/GoCryptFS${SEPARATOR}/" "$REGISTRY"
+            # Loop through FSCrypt vaults
+            for vault in "${FSCRYPTS[@]}"; do
+                printf "FSCrypt${SEPARATOR}%s${SEPARATOR}%s${SEPARATOR}%s\n" \
+                "$(lsblk -no LABEL "$(findmnt -no SOURCE -T "$vault")")" "$(basename "$vault")" "$vault"
+            done
+        } | while IFS="$SEPARATOR" read -r type sv1 sv2 sv3; do
+            # Filter by type
+            case "${filter}" in
+                gocryptfs) [[ "${type,,}" != 'gocryptfs' ]] && continue;;
+                fscrypt) [[ "${type,,}" != 'fscrypt' ]] && continue;;
+            esac
+            # Filter by status
+            case "${status,,}" in
+                open) is_open "$type" "$sv3" || continue;;
+                closed) is_open "$type" "$sv3" && continue;;
+            esac
+            # Set pretty and raw part to pass to FZF
+            local pretty raw="${type}${SEPARATOR}${sv1}${SEPARATOR}${sv2}${SEPARATOR}${sv3}"
+            # Local color definitions
+            local cp="${COLORS[PURPLE]}" cc="${COLORS[CYAN]}" cb="${COLORS[BLUE]}"
+            local cy="${COLORS[YELLOW]}" cg="${COLORS[GREEN]}" cr="${COLORS[RED]}"
+            local coff="${COLORS[OFF]}"
+            case "${type,,}" in
+                gocryptfs) printf -v pretty "${cb}%-10s${coff} | ${cy}%-16s${coff} | ${cr}%s${coff} => ${cg}%s${coff}" "$type" "$sv1" "$(pretty_path "$sv2")" "$(pretty_path "$sv3")";;
+                fscrypt) printf -v pretty "${cc}%-10s${coff} | ${cy}%-16s${coff} | ${cp}%s${coff} (${cy}%s${coff})" "$type" "$sv1" "$sv2" "$(pretty_path "$sv3")";;
+            esac
+            # Output pretty print and raw output value
+            printf '%s\t%s\n' "$pretty" "$raw"
+        done | fzf \
+        --ansi \
+        --cycle \
+        --nth 1 \
+        --with-nth 1 \
+        --style=full \
+        --color=dark \
+        --smart-case \
+        --info=inline \
+        --padding 1,2 \
+        --marker='X ' \
+        --pointer='>' \
+        --scroll-off 3 \
+        --delimiter='\t' \
+        --ghost 'Search' \
+        --border=rounded \
+        --prompt='->_<> ' \
+        --input-label '<< Filter >>' \
+        --header-label '<< Keybinds >>' \
+        --header='ESC: Exit | ENTER: Select' \
+        --color 'border:#555555,label:#dddddd' \
+        --color 'list-border:#4b6e54,list-label:#a3d9a5' \
+        --color 'input-border:#805555,input-label:#f4bbbb' \
+        --color 'header-border:#4a76a8,header-label:#a1c4f0' \
+        --border-label "<< Crypta Vaults >> (S: ${status^} - T: ${filter^})" \
+        --bind 'result:transform-list-label:[ -z "$FZF_QUERY" ] && echo "<< $FZF_MATCH_COUNT items >>" || echo "<< $FZF_MATCH_COUNT matches >>"' \
+        | cut -f2
+    )"
+    # Check if no selection
+    [[ -z "$vault" ]] && return 1
+    echo "$vault"
+    return 0
+}
+# <====================================================>
+#  Create a GoCryptFS or FSCrypt vault
+# <====================================================>
+create_vault() {
+    local type
+    # Prompt the user for vault type
+    choice type 'Type: ' CYAN GoCryptFS FSCrypt || return 1
+    # Switch on type
+    case "${type,,}" in
+        gocryptfs)
+            local id src dest
+            # Prompt for id
+            input id 'Id: ' BLUE !; [[ -z "$id" ]] && return 1
+            # Prompt for src path
+            input src 'Source Path (Encrypted): ' BLUE !; [[ -z "$src" ]] && return 1
+            src="${src/#\~/$HOME}"; mkdir -p "$src"; src="$(realpath "$src")"
+            # Check if src path already in registry
+            grep -q -F "${SEPARATOR}${src}${SEPARATOR}" "$REGISTRY" && { output 'Vault already in registry!' YELLOW; return 1; }
+            # Prompt for dest path
+            input dest 'Mount Path (Decrypted): ' BLUE !; [[ -z "$dest" ]] && return 1
+            dest="${dest/#\~/$HOME}"; mkdir -p "$dest"; dest="$(realpath "$dest")"
+            # Check if dest path already in registry
+            awk -F"$SEPARATOR" -v dest="$dest" '$NF == dest { found=1; exit } END { exit !found }' "$REGISTRY" && { output 'Mount path already used in registry!' YELLOW; return 1; }
+            # Initialize vault with GoCryptFS
+            gocryptfs -init "$src" 2>> "$ERROR_FILE" || { output '\nError making vault!' RED; return 1; }
+            # Add vault entry to registry
+            echo "${id}${SEPARATOR}${src}${SEPARATOR}${dest}" >> "$REGISTRY"
+            audit_log "Created vault (GoCryptFS): ${id} -> <${src}|${dest}>"
+            output '\nVault created successfully!' GREEN
+            ;;
+        fscrypt)
+            local dir
+            # Prompt for directory
+            input dir 'Directory: ' BLUE !; [[ -z "$dir" ]] && return 1
+            dir="$(realpath "$dir")"
+            # Check filesystem is compatible
+            local fstype="$(stat -f -c %T "$dir")"
+            case "$fstype" in
+                ext4|f2fs|ubifs);;
+                *) output "Filesystem '${fstype}' does not support FSCrypt!" RED; return 1;;
+            esac
+            # Get mount of the filesystem dir is at
+            local mnt="$(df --output=target "$dir" | tail -n 1)"
+            # Ensure FSCrypt setup in target filesystem
+            if [[ ! -d "${mnt}/.fscrypt" ]]; then
+                sudo_keepalive
+                start_spinner "Initializing FSCrypt in target filesystem (${mnt})"
+                sudo fscrypt setup --quiet "$mnt" || { stop_spinner; output "Failed to initialize FSCrypt on '${mnt}'!" RED; return 1; }
+                stop_spinner
+            fi
+            # Make directory if needed
+            mkdir -p "$dir"
+            # Check if already encrypted
+            fscrypt status "$dir" 2>/dev/null | grep -q 'Encrypted: Yes' && { output "Target dir '${dir}' is already encrypted!" YELLOW; return 1; }
+            # Check if there are files in directory
+            if [[ -n "$(ls -A "$dir")" ]]; then
+                output 'Target folder is not empty' YELLOW
+                # Get temp directory in same folder as directory
+                local tmp="${dir}_crypta_tmp_$(date +%s)"
+                # Move dir to temp directory as to allow vault creation
+                start_spinner 'Moving folder contents to temp directory'
+                mv "$dir" "$tmp" || { stop_spinner; output "Failed to move existing data to '$(basename "$tmp")'!" RED; return 1; }
+                mkdir -p "$dir"
+                stop_spinner
+                output "Data successfully moved to '$(basename "$tmp")' temporarily!" GREEN
+            fi
+            local code=0
+            output "Called FSCrypt to setup the vault (${dir})..." YELLOW
+            # Encrypt folder with FSCrypt
+            if fscrypt encrypt "$dir"; then
+                output 'Vault created successfully!' GREEN
+                audit_log "Created vault (FSCrypt): ${dir}"
+            else
+                code=1; output 'Encryption failed or was cancelled...' RED
+            fi
+            # Restore moved data
+            if [[ -n "$tmp" ]]; then
+                shopt -s dotglob
+                start_spinner 'Restoring data'
+                mv "$tmp"/* "$dir"/ || { stop_spinner; output "Failed to restore data from '${tmp}'!" RED; return 1; }
+                rm -fr "$tmp"
+                shopt -u dotglob
+                stop_spinner
+            fi
+            # Close vault
+            close fscrypt "$dir"
+            return $code
+            ;;
+    esac
+    return 0
+}
+# <====================================================>
+#  Remove a vault
+# <====================================================>
+remove_vault() {
+    local type sv1 sv2 sv3 out opt mnt policy protectors
+    out="$(select_vault closed)" || return 1
+    IFS="$SEPARATOR" read -r type sv1 sv2 sv3 <<< "$out" || return 1
+    # Show the information
+    output 'Type:  ' BLUE ! !; output "$type" CYAN !;
+    case "${type,,}" in
+        gocryptfs) output 'ID:    ' BLUE ! !; output "${sv1} ($(pretty_path "$sv2"))" CYAN;;
+        fscrypt) output 'Dir:   ' BLUE ! !; output "${sv2} (${sv1})" CYAN;;
+    esac
+    # Confirm the user wants to delete
+    input opt 'Deletion is a permanent operation. Proceed [y/N]: ' YELLOW !
+    [[ "${opt,,}" != 'y' ]] && return 1
+    input opt 'Deletion is a permanent operation. Proceed [y/N]: ' RED !
+    [[ "${opt,,}" != 'y' ]] && return 1
+    # Switch on type
+    case "${type,,}" in
+        gocryptfs)
+            # Remove the specific line from the registry
+            # We match the specific source and destination to avoid ID collisions
+            if grep -F -v "${sv1}${SEPARATOR}${sv2}${SEPARATOR}${sv3}" "$REGISTRY" > "${REGISTRY}.tmp"; then
+                # Move temp registry and ensure vault gets closed
+                mv "${REGISTRY}.tmp" "$REGISTRY"; close gocryptfs "$sv3"
+                output 'Successfuly removed from registry.' GREEN
+                audit_log "Removed Vault (GoCryptFS): ${sv1} <${sv2}>"
+                # Prompt to delete all vault data
+                input opt 'Delete vault contents?\n Deletion is a permanent operation. Proceed [y/N]: ' YELLOW !
+                [[ "${opt,,}" != 'y' ]] && return 0
+                input opt 'Delete vault contents?\n Deletion is a permanent operation. Proceed [y/N]: ' RED !
+                [[ "${opt,,}" != 'y' ]] && return 0
+                # Delete all vault data
+                start_spinner 'Shredding data'
+                # We do not use shred as its encrypted data we are deleting
+                rm -fr "$sv2" || { stop_spinner; output 'Failed to shred data properly!' RED; return 1; }
+                stop_spinner; output 'Shredded all vault data successfully!' GREEN
+                audit_log "Shredded Vault Contents (GoCryptFS): ${sv1} <${sv2}>"
+            else
+                output 'Failed to remove entry from registry!' RED
+                audit_log "Failed to Remove Vault (GoCryptFS): ${sv1} <${sv2}>"
+                return 1
+            fi
+            ;;
+        fscrypt)
+            # Prompt to delete all vault data
+            input opt 'This will delete all the vault contents. Are you sure you wish to continue? [y/N]: ' RED !
+            [[ "${opt,,}" != 'y' ]] && return 1
+            # Get vault fs mountpoint
+            mnt="$(df -P "$sv3" | awk 'NR==2 {print $6}')"
+            # Get vault policy
+            policy="$(fscrypt status "$sv3" 2>/dev/null | awk '/^Policy:/ {print $2}')"
+            # Get vault protectors
+            protectors="$(fscrypt status "$sv3" 2>/dev/null | awk '/^PROTECTOR/ {flag=1; next} flag && /^[0-9a-f]+/ {print $1}')"
+            # Delete all vault data
+            start_spinner 'Shredding data'
+            # We do not use shred as its encrypted data we are deleting
+            rm -fr "$sv3" || { stop_spinner; output 'Failed to shred data properly!' RED; return 1; }
+            # Remove vault policy
+            if [[ -n "$policy" ]]; then
+                fscrypt metadata destroy policy "$policy" -f "$mnt" &>/dev/null
+            fi
+            # Remove vault protectors
+            if [[ -n "$protectors" ]]; then
+                for protector in $protectors; do
+                # Check if the protector has 0 policies linked to it
+                    if fscrypt status protector "$protector" -f "$mnt" 2>/dev/null | grep -q 'Policies:.*(None)'; then
+                        # Destroy the protector
+                        fscrypt metadata destroy protector "$protector" -f "$mnt" &>/dev/null
+                    fi
+                done
+            fi
+            stop_spinner; output 'Shredded all vault data successfully!' GREEN
+            audit_log "Removed Vault (FSCrypt): ${sv1} <${sv3}>"
+            # Reset scan so it disappears from the menu immediately
+            SCANNED=0
+            ;;
+    esac
+    return 0
+}
+# <====================================================>
+#  Prompt the user to select a signature using FZF
+# <====================================================>
+select_signature() {
+    # Check if no signatures
+    [[ -z "$(find "$SIGN_DIR" -type f \( -name '*.p12' -o -name '*.pfx' \) -print -quit)" ]] && { output 'Crypta has no imported signatures...' YELLOW >&2; return 1; }
+    # Prompt user to select signature with fzf
+    local signature="$(
+        find "$SIGN_DIR" -type f \( -name '*.p12' -o -name '*.pfx' \) -printf '%f\n' | fzf \
+        --ansi \
+        --cycle \
+        --style=full \
+        --color=dark \
+        --smart-case \
+        --info=inline \
+        --padding 1,2 \
+        --marker='X ' \
+        --pointer='>' \
+        --scroll-off 3 \
+        --ghost 'Search' \
+        --border=rounded \
+        --prompt='->_<> ' \
+        --input-label '<< Filter >>' \
+        --header-label '<< Keybinds >>' \
+        --header='ESC: Exit | ENTER: Select' \
+        --color 'border:#555555,label:#dddddd' \
+        --border-label '<< Crypta Signatures >>' \
+        --color 'list-border:#4b6e54,list-label:#a3d9a5' \
+        --color 'input-border:#805555,input-label:#f4bbbb' \
+        --color 'header-border:#4a76a8,header-label:#a1c4f0' \
+        --bind 'result:transform-list-label:[ -z "$FZF_QUERY" ] && echo "<< $FZF_MATCH_COUNT items >>" || echo "<< $FZF_MATCH_COUNT matches >>"'
+    )"
+    # Check if no selection
+    [[ -z "$signature" ]] && return 1
+    echo "$signature"
+    return 0
+}
+# <====================================================>
+#  Add a signature
+# <====================================================>
+add_signature() {
+    local pfx opt cert
+    # Select path to file to PFX file
+    pfx="$(select_path 'Path to PFX/P12' BLUE '.pfx' '.p12')" || return 1
+    # Check if pfx file exists
+    [[ -f "$pfx" ]] || { output 'File does not exist.' RED; return 1; }
+    # Check it has correct signature extension
+    [[ "$pfx" != *'.pfx' ]] && [[ "$pfx" != *'.p12' ]] && { output 'Invalid signature extension.' RED; return 1; }
+    # Loop through all signatures
+    for sg in "${SIGN_DIR}/"*; do
+        # Check if already exists in our dir
+        if cmp -s "$sg" "$pfx"; then
+            output "Found identical signature already imported: $(basename "$sg")" YELLOW
+            input opt 'Abort [Y/n]: ' YELLOW !
+            [[ "${opt,,}" != 'n' ]] && return 1
+        fi
+    done
+    # Import the signature by copying to our dir
+    if cp "$pfx" "${SIGN_DIR}/$(basename "$pfx")" 2>> "$ERROR_FILE"; then
+        # Ensure certificates dir exists
+        mkdir -p "${SIGN_DIR}/certificates"
+        cert="${SIGN_DIR}/certificates/$(basename -s .pfx -s .p12 "$pfx").pem"
+        # Try extracting public certificate without a password
+        if ! openssl pkcs12 -in "${SIGN_DIR}/$(basename "$pfx")" -clcerts -nokeys -out "$cert" -passin pass:"" 2>/dev/null; then
+            output 'Signature is protected. Password is needed to add it to our CA store.' YELLOW
+            # Extract the certificate prompting for the password
+            if ! openssl pkcs12 -in "${SIGN_DIR}/$(basename "$pfx")" -clcerts -nokeys -out "$cert"; then
+                rm -f "${SIGN_DIR}/$(basename "$pfx")"
+                output 'Failed to extract public certificate!' RED
+                audit_log "Failed to Extract Certificate: ${pfx}"
+                return 1
+            fi
+        fi
+        output 'Signature imported successfully!' GREEN
+        audit_log "Imported Signature: ${pfx} -> $(basename "$pfx")"
+        return 0
+    fi
+    output 'Failed to import signature!' RED
+    audit_log "Failed to Import Signature: ${pfx}"
+    return 1
+}
+# <====================================================>
+#  Remove a signature
+# <====================================================>
+remove_signature() {
+    local opt pfx
+    # Ask the user which one
+    pfx="$(select_signature)" || return 1
+    # Show the information
+    output 'Signature: ' BLUE ! !; output "$pfx" CYAN;
+    # Confirm the user wants to delete
+    input opt 'Deletion is a permanent operation. Proceed [y/N]: ' YELLOW !
+    [[ "${opt,,}" != 'y' ]] && return 1
+    input opt 'Deletion is a permanent operation. Proceed [y/N]: ' RED !
+    [[ "${opt,,}" != 'y' ]] && return 1
+    # Delete the signature
+    if rm -f "${SIGN_DIR}/${pfx}" 2>> "$ERROR_FILE"; then
+        output 'Signature removed!' GREEN
+        audit_log "Removed Signature: $(basename "$pfx")"
+        if rm -f "${SIGN_DIR}/certificates/$(basename -s .pfx -s .p12 "$pfx").pem" 2>> "$ERROR_FILE"; then
+            output 'Signature public certificate removed!' GREEN
+            audit_log "Removed Public Certificate: $(basename -s .pfx -s .p12 "$pfx").pem"
+            return 0
+        else
+            output 'Failed to remove public certificate!' RED
+            audit_log "Failed to Remove Public Certificate: $(basename "$pfx")"
+            return 1
+        fi
+    fi
+    output 'Failed to remove signature!' RED
+    audit_log "Failed to Remove Signature: $(basename "$pfx")"
+    return 1
+}
+# <====================================================>
+#  Prompt the user to select a GPG key using FZF
+# <====================================================>
+select_key() {
+    local mode="${1:-sec}" cap="${2:-all}" trust="${3:-all}" gpgflag
+    # Toggle public or secret keyring
+    [[ "${mode,,}" == 'pub' ]] && gpgflag='--list-keys' || gpgflag='--list-secret-keys'
+    # Prompt user to select a GPG key with fzf
+    local key="$(
+        gpg ${gpgflag} --with-colons 2>/dev/null | awk -F':' -v cap="$cap" -v trust="$trust" '
+            BEGIN {
+                # Local color definitions
+                c_off = "\033[0m"
+                c_blue = "\033[0;34m"
+                c_cyan = "\033[0;36m"
+                c_yellow = "\033[0;33m"
+                c_purple = "\033[0;35m"
+                # Trust hierarchy weights
+                t_val["u"] = 5 # Ultimate
+                t_val["f"] = 4 # Full
+                t_val["m"] = 3 # Marginal
+                t_val["q"] = 2 # Undefined
+                t_val["-"] = 1 # Unknown
+                t_val["n"] = 0 # Never
+                target_t = (trust == "all") ? 0 : t_val[tolower(trust)]
+            }
+            # Function to unescape GPG key metadata encoding
+            function unescape(str) {
+                gsub(/\\x20/, " ", str)
+                gsub(/\\x3a/, ":", str)
+                gsub(/\\x28/, "(", str)
+                gsub(/\\x29/, ")", str)
+                gsub(/\\x3c/, "<", str)
+                gsub(/\\x3e/, ">", str)
+                return str
+            }
+            /^(sec|pub)/ {
+                flags = $12
+                ownertrust = $2
+            }
+            /^fpr/ { fpr = $10 }
+            /^uid/ {
+                # Capabilities evaluation
+                match_cap = (cap == "all" || tolower(flags) ~ tolower(cap))
+                # Hierarchical trust evaluation
+                key_t = t_val[tolower(ownertrust)]
+                match_trust = (trust == "all" || key_t >= target_t)
+                # Check if key matches capabilities and trust level
+                if (match_cap && match_trust) {
+                    uid_str = unescape($10)
+                    author = uid_str
+                    email = "N/A"
+                    comment = "N/A"
+                    # Extract KeyName: <...>
+                    if (match(uid_str, /<[^>]+>/)) {
+                        email = substr(uid_str, RSTART+1, RLENGTH-2)
+                        sub(/ *<[^>]+> */, "", author)
+                    }
+                    # Extract Comment: (...)
+                    if (match(author, /\([^)]+\)/)) {
+                        comment = substr(author, RSTART+1, RLENGTH-2)
+                        sub(/ *\([^)]+\) */, "", author)
+                    }
+                    # Clean up author string
+                    sub(/ +$/, "", author)
+                    if (author == "") author = "Unknown"
+                    # Format: Author | KeyName | Comment | Fingerprint
+                    pretty = sprintf("%s%-20s%s | %s%-25s%s | %s%-25s%s | %s%s%s",
+                        c_cyan, author, c_off,
+                        c_yellow, email, c_off,
+                        c_purple, comment, c_off,
+                        c_blue, fpr, c_off)
+                    # Output pretty print and raw output value
+                    printf "%s\t%s\n", pretty, fpr
+                }
+            }
+        ' | fzf \
+        --ansi \
+        --cycle \
+        --nth 1 \
+        --with-nth 1 \
+        --style=full \
+        --color=dark \
+        --smart-case \
+        --info=inline \
+        --padding 1,2 \
+        --marker='X ' \
+        --pointer='>' \
+        --scroll-off 3 \
+        --delimiter='\t' \
+        --ghost 'Search' \
+        --border=rounded \
+        --prompt='->_<> ' \
+        --input-label '<< Filter >>' \
+        --header-label '<< Keybinds >>' \
+        --header='ESC: Exit | ENTER: Select' \
+        --color 'border:#555555,label:#dddddd' \
+        --border-label "<< Crypta Keys >> (C: ${cap^^} - T: >=${trust^})" \
+        --color 'list-border:#4b6e54,list-label:#a3d9a5' \
+        --color 'input-border:#805555,input-label:#f4bbbb' \
+        --color 'header-border:#4a76a8,header-label:#a1c4f0' \
+        --bind 'result:transform-list-label:[ -z "$FZF_QUERY" ] && echo "<< $FZF_MATCH_COUNT items >>" || echo "<< $FZF_MATCH_COUNT matches >>"' \
+        | cut -f2
+    )"
+    # Check if no selection
+    [[ -z "$key" ]] && return 1
+    echo "$key"
+    return 0
+}
+# <====================================================>
+#  Create a new GPG Key
+# <====================================================>
+add_key() {
+    output 'Launching GPG Keygen...' YELLOW
+    # Call GPG key generator in expert mode
+    if gpg --full-generate-key --expert 2>> "$ERROR_FILE"; then
+        output 'GPG Key generated successfully!' GREEN
+        audit_log 'Generated new GPG Key'
+        return 0
+    fi
+    output 'Failed to generate GPG Key!' RED
+    return 1
+}
+# <====================================================>
+#  Remove a GPG Key
+# <====================================================>
+remove_key() {
+    local fpr opt
+    fpr="$(select_key)" || return 1
+    # Show the information
+    output 'Key: ' BLUE ! !; output "$fpr" CYAN;
+    # Confirm the user wants to delete
+    input opt 'Deletion is a permanent operation. Proceed [y/N]: ' YELLOW !
+    [[ "${opt,,}" != 'y' ]] && return 1
+    input opt 'Deletion is a permanent operation. Proceed [y/N]: ' RED !
+    [[ "${opt,,}" != 'y' ]] && return 1
+    # Secret key must be deleted before public key
+    if gpg --batch --yes --delete-secret-keys "$fpr" && gpg --batch --yes --delete-keys "$fpr"; then
+        output 'GPG Key removed successfully!' GREEN
+        audit_log "Removed GPG Key: ${fpr}"
+        return 0
+    fi
+    output 'Failed to remove GPG Key!' RED
+    return 1
+}
+# <====================================================>
+#  Open a vault
+# <====================================================>
+open_vault() {
+    local type sv1 sv2 sv3 out timeout logmsg
+    # Get vault to open
+    out="$(select_vault closed)" || return 1
+    IFS="$SEPARATOR" read -r type sv1 sv2 sv3 <<< "$out" || return 1
+    # Open vault
+    if open "$type" "$sv2" "$sv3"; then
+        output '\nVault opened!' GREEN; logmsg='Opened Vault'
+        nohup xdg-open "$sv3" &>/dev/null &
+        # Ask to watch opened vault
+        input timeout 'Auto-close vault? [N/?s]: ' YELLOW !
+        [[ -n "$timeout" ]] && ensure_close "$type" "$sv1" "$sv2" "$sv3" "$timeout"
+    else
+        output '\nFailed to open vault!' RED; logmsg='Failed Unlock Attempt'
+        [[ "${type,,}" == 'gocryptfs' ]] && rmdir "$sv3" 2>/dev/null
+    fi
+    # Switch on type
+    case "${type,,}" in
+        gocryptfs) audit_log "${logmsg} (GoCryptFS): ${sv1} -> <${sv2}|${sv3}>";;
+        fscrypt) audit_log "${logmsg} (FSCrypt): ${sv1}<${sv2}> -> ${sv3}";;
+    esac
+    return 0
+}
+# <====================================================>
+#  Close a vault
+# <====================================================>
+close_vault() {
+    local type sv1 sv2 sv3 out logmsg
+    # Get vault to close
+    out="$(select_vault open)" || return 1
+    IFS="$SEPARATOR" read -r type sv1 sv2 sv3 <<< "$out" || return 1
+    # Close vault
+    close "$type" "$sv3"
+    # Check if its closed
+    if is_open "$type" "$sv3"; then
+        output 'Failed to close vault!' RED; logmsg='Failed Lock Attempt'
+    else
+        output 'Vault closed!' GREEN; logmsg='Closed Vault';
+        [[ "${type,,}" == 'gocryptfs' ]] && rmdir "$sv3" 2>/dev/null
+    fi
+    # Switch on type
+    case "${type,,}" in
+        gocryptfs) audit_log "${logmsg} (GoCryptFS): ${sv1} -> <${sv2}|${sv3}>";;
+        fscrypt) audit_log "${logmsg} (FSCrypt): ${sv1}<${sv2}> -> ${sv3}";;
+    esac
+    return 0
+}
+# <====================================================>
+#  Encrypt a file
+# <====================================================>
+encrypt_file() {
+    local file fpr out opt
+    # Select path to file to encrypt
+    file="$(select_path 'Path to file to encrypt' BLUE)" || return 1
+    # Get encryption-capable key
+    fpr="$(select_key sec E)" || return 1
+    # Prompt user for output file
+    out="${file}.gpg"
+    input opt "Output file [$(basename "$out")]: " BLUE !
+    [[ -n "$opt" ]] && out="$(realpath "${opt/#\~/$HOME}")"
+    # Check if output file exists
+    [[ -f "$out" ]] && { output 'Output file already exists!' YELLOW; return 1; }
+    # Encrypt file using GPG
+    start_spinner "Encrypting file ($(basename "$file"))[${fpr:0:8}]"
+    gpg --batch --yes --encrypt --recipient "$fpr" --output "$out" "$file" 2>> "$ERROR_FILE" || { stop_spinner; output 'Encryption failed!' RED; return 1; }
+    stop_spinner
+    # Output success information
+    output "File encrypted successfully: ${out}" GREEN
+    audit_log "Encrypted File: '${file}' -> '${out}' [${fpr}]"
+    return 0
+}
+# <====================================================>
+#  Decrypt a file
+# <====================================================>
+decrypt_file() {
+    local file out opt
+    # Select path to file to decrypt
+    file="$(select_path 'Path to file to decrypt' BLUE)" || return 1
+    # Prompt user for output file
+    out="${file%.gpg}"; [[ "$out" == "$file" ]] && out="${file}.dec"
+    input opt "Output file [$(basename "$out")]: " BLUE !
+    [[ -n "$opt" ]] && out="$(realpath "${opt/#\~/$HOME}")"
+    # Check if output file exists
+    [[ -f "$out" ]] && { output 'Output file already exists!' YELLOW; return 1; }
+    # Decrypt file using GPG
+    start_spinner "Decrypting file ($(basename "$file"))"
+    gpg --batch --yes --decrypt --output "$out" "$file" 2>> "$ERROR_FILE" || { stop_spinner; output 'Decryption failed!' RED; return 1; }
+    stop_spinner
+    # Output success information
+    output "File decrypted successfully: ${out}" GREEN
+    audit_log "Decrypted File: '${file}' -> '${out}'"
+    return 0
+}
+# <====================================================>
+#  Get next empty field on a PDF
+# <====================================================>
+get_next_field() {
+    init_venv || return 1
+    local basename="$1" pdf="$2" counter=1
+    # Get current fields in pdf
+    local fields="$("${VENV_DIR}/bin/python3" - "$pdf" <<-EOF
+		import sys
+		from pyhanko.pdf_utils.reader import PdfFileReader
+		from pyhanko.pdf_utils.generic import IndirectObject
+		# Short helper to resolve references to real objects
+		deref = lambda x: x.get_object() if isinstance(x, IndirectObject) else x
+		def iter_fields(obj_list, parent=""):
+		    """Generator that yields full field names recursively."""
+		    if not obj_list: return
+		    for item in deref(obj_list):
+		        field = deref(item)
+		        if not field: continue
+		        # Calculate current name
+		        local_name = field.get('/T') # /T is the PDF key for "Partial Name"
+		        full_name = parent
+		        if local_name:
+		            full_name = f"{parent}.{local_name}" if parent else str(local_name)
+		            yield full_name
+		        # Recurse into children (Kids)
+		        yield from iter_fields(field.get('/Kids'), full_name)
+		# Main Execution
+		try:
+		    with open(sys.argv[1], 'rb') as f:
+		        root = PdfFileReader(f).root
+		        acro_form = deref(root.get('/AcroForm'))
+		        if acro_form:
+		            for name in iter_fields(acro_form.get('/Fields')):
+		                print(name)
+		except Exception:
+		    pass # Fail silently (e.g., if file doesn't exist), Bash handles the empty string
+		EOF
+    )"
+    local candidate="$basename"
+    # Loop until empty field
+    while echo "$fields" | grep -F -x -q "$candidate"; do
+        candidate="${basename}${counter}"
+        ((counter++))
+    done
+    # Return result
+    echo "$candidate"
+    return 0
+}
+# <====================================================>
+#  Sign a file
+# <====================================================>
+sign_file() {
+    local file type out opt pfx fpr format mime logmsg='Embedded' gpg_args=()
+    # Select path to file to sign
+    file="$(select_path 'Path to file to sign' BLUE)" || return 1
+    # Check extension to opt for PyHanko
+    [[ "${file,,}" == *'.pdf' ]] && { choice type 'Signing backend: ' CYAN PyHanko GPG || return 1; } || type='GPG'
+    # Switch on type
+    case "${type,,}" in
+        pyhanko)
+            init_venv || return 1
+            # Select a signature to sign with
+            pfx="$(select_signature)" || return 1
+            # Prompt user for output file
+            out="${file%.pdf}.sig.pdf"
+            input opt "Output file [$(basename "$out")]: " BLUE !
+            [[ -n "$opt" ]] && out="$(realpath "${opt/#\~/$HOME}")"
+            # Check if output file exists
+            [[ -f "$out" ]] && { output 'Output file already exists!' YELLOW; return 1; }
+            # Get next empty field to sign there
+            field="$(get_next_field Signature "$file")"
+            # Prompt for visual signature representation
+            local visual='' page='' box='' pyhanko_opts=() addsig_opts=()
+            input visual 'Embed signature text in PDF? [y/N]: ' YELLOW !
+            if [[ "${visual,,}" == 'y' ]]; then
+                # Use GUI utility to select signature page and box
+                pdfbox_out="$("$(dirname "$(realpath "${BASH_SOURCE[0]}")")/../lib/pdfbox" "$file")"
+                # Check if error/cancelled
+                if [[ $? == 0 ]] && [[ -n "$pdfbox_out" ]]; then
+                    # Split the output into an array
+                    arr=($pdfbox_out)
+                    page="${arr[0]}"
+                    box="${arr[1]}"
+                    [[ -n "$box" ]] && field="${page}/${box}/${field}"
+                else
+                    output '\nPDF selection aborted or failed.' YELLOW
+                    return 1
+                fi
+                local lang stamp_text
+                choice lang 'Text language: ' CYAN 'Español' 'English' || return 1
+                if [[ "${lang,,}" == 'español' ]]; then
+                    stamp_text='Firmado digitalmente por:\n%(signer)s\nFecha: %(ts)s'
+                else
+                    stamp_text='Digitally signed by:\n%(signer)s\nDate: %(ts)s'
+                fi
+                # Create config to render text
+                {
+                   echo 'stamp-styles:'
+				   echo '   default:'
+				   echo '      type: text'
+				   echo '      background: __stamp__'
+				   echo "      stamp-text: \"${stamp_text}\""
+                } > "${CONFIG}/pyhanko.yml"
+                pyhanko_opts=(--config "${CONFIG}/pyhanko.yml")
+                addsig_opts=(--style-name default)
+            fi
+            # Sign with PyHanko
+            if "${VENV_DIR}/bin/pyhanko" "${pyhanko_opts[@]}" sign addsig --field "$field" "${addsig_opts[@]}" pkcs12 "$file" "$out" "${SIGN_DIR}/${pfx}"; then
+                output "\n$(basename "$file") ==| ${pfx} |==|${field} |==> $(basename "$out")" YELLOW
+                output 'Signed successfully!' GREEN
+                audit_log "Signed File (PyHanko): ${file} --:${field}:-- <${pfx}>${out}"
+            else
+                output '\nSigning failed!' RED
+                audit_log "Signing Failed (PyHanko): ${file} --:${field}:-- <${pfx}>${out}"
+                return 1
+            fi
+            ;;
+        gpg)
+            # Select a sign-capable key
+            fpr="$(select_key sec S)" || return 1
+            # Prompt for embedded or detached sig formats
+            choice format 'Signature format: ' CYAN Embedded Detached || return 1
+            # Check if format is detached
+            if [[ "${format,,}" == 'detached' ]]; then
+                # Set correct values for exec vars
+                logmsg='Detached'; out="${file}.sig"; gpg_args=(--detach-sign)
+            else
+                logmsg='Embedded'
+                # Get mime type of file to sign
+                mime="$(file -b --mime-type "$file")"
+                # Check if its text (clearsign) or other (binary embedded)
+                [[ "$mime" == text/* ]] && { out="${file}.asc"; gpg_args=(--clearsign); } || { out="${file}.gpg"; gpg_args=(--sign); }
+            fi
+            # Prompt user for output file
+            input opt "Output file [$(basename "$out")]: " BLUE !
+            [[ -n "$opt" ]] && out="$(realpath "${opt/#\~/$HOME}")"
+            # Check if output file exists
+            [[ -f "$out" ]] && { output 'Output file already exists!' YELLOW; return 1; }
+            # Use GPG to sign the file
+            start_spinner "Signing file ($(basename "$file")) [${fpr:0:8}]"
+            gpg --batch --yes --local-user "$fpr" "${gpg_args[@]}" --output "$out" "$file" || {
+                stop_spinner; output 'Signing failed!' RED;
+                audit_log "Signing Failed (GPG) [${logmsg}]: ${file} <${fpr}> ${out}"; return 1;
+            }; stop_spinner
+            output 'Signed successfully!' GREEN
+            audit_log "Signed File (GPG) [${logmsg}]: ${file} <${fpr}> ${out}"
+            ;;
+    esac
+    output "Output file at '$(realpath "$out")'" BLUE
+    return 0
+}
+# <====================================================>
+#  Check if the signature of a file is valid
+# <====================================================>
+validate_signature() {
+    local file type out opt target format sigfile logmsg='Embedded' trust_args=() gpg_args=() target_msg='' is_valid=0
+    # Select path to signed file
+    file="$(select_path 'Path to signed file' BLUE)" || return 1
+    # Check extension to opt for PyHanko
+    [[ "${file,,}" == *'.pdf' ]] && { choice type 'Signing backend: ' CYAN PyHanko GPG || return 1; } || type='GPG'
+    # Switch on type
+    case "${type,,}" in
+        pyhanko)
+            init_venv || return 1
+            start_spinner "Validating PDF signature ($(basename "$file"))"
+            # Build the trust arguments array
+            if [[ -d "${SIGN_DIR}/certificates" ]]; then
+                for cert in "${SIGN_DIR}/certificates/"*.pem; do
+                    # Check if file exists and its a file
+                    [[ -f "$cert" ]] || continue
+                    trust_args+=( '--trust' "$cert" )
+                done
+            fi
+            # Get PyHanko output
+            out="$("${VENV_DIR}/bin/pyhanko" sign validate "${trust_args[@]}" "$file" 2>> "$ERROR_FILE" || true)"
+            stop_spinner
+            # Validate PyHanko signature validity
+            grep -q 'INTACT' <<< "$out" && { output 'Signature is VALID!' GREEN; is_valid=1; } || output 'Signature is INVALID!' RED
+            # Validate PyHanko signature trustlevel
+            if grep -q 'UNTRUSTED' <<< "$out" || ! grep -q 'Signature:' <<< "$out"; then
+                output 'Signature is UNTRUSTED!' YELLOW
+            else
+                output 'Signature is TRUSTED!' GREEN
+            fi
+            # Logging and Exit
+            [[ $is_valid -eq 1 ]] && audit_log "Validated PyHanko Signature: ${file}" || { audit_log "Failed PyHanko Validation: ${file}"; return 1; }
+            ;;
+        gpg)
+            # Prompt for embedded or detached sig formats
+            choice format 'Signature format: ' CYAN Embedded Detached || return 1
+            # Prompt for any key or specific key modes
+            input opt 'Validate against any key? [Y/n]: ' BLUE !
+            [[ "${opt,,}" == 'n' ]] && { target="$(select_key pub S)" || return 1; }
+            # Check if format is detached
+            if [[ "${format,,}" == 'detached' ]]; then
+                # Check automatically for signature
+                [[ -f "${file}.sig" ]] && sigfile="${file}.sig"
+                [[ -f "${file}.asc" ]] && sigfile="${file}.asc"
+                # If no signature is immediately found ask user
+                [[ -z "$sigfile" ]] && { sigfile="$(cd "$(dirname "$file")" && select_path 'Path to signature file (.sig/.asc)' BLUE)" || return 1; }
+                # Set correct values for exec vars
+                logmsg='Detached'; gpg_args=("$sigfile" "$file")
+            else
+                # Set correct values for exec vars
+                gpg_args=("$file")
+            fi
+            # Output spinner with message
+            [[ -n "$target" ]] && target_msg=" [${target:0:8}]"
+            start_spinner "Validating ${logmsg,,} signature (${gpg_args[@]##*/})${target_msg}"
+            # Execute GPG command
+            out="$(gpg --status-fd 1 --verify "${gpg_args[@]}" 2>> "$ERROR_FILE" || true)"
+            stop_spinner
+            # Check if target is defined
+            if [[ -n "$target" ]]; then
+                # Check if specific target fingerprint is defined as valid signature
+                awk -v tgt="$target" '$1 == "[GNUPG:]" && $2 == "VALIDSIG" && ($3 == tgt || $12 == tgt) { matched=1 } END { exit !matched }' <<< "$out" && is_valid=1
+            else
+                # Check if it has a valid signature
+                grep -q '^\[GNUPG:\] VALIDSIG' <<< "$out" && is_valid=1
+            fi
+            # Check if signature is valid
+            if [[ $is_valid -eq 1 ]]; then
+                output 'Signature is VALID!' GREEN
+            else
+                output 'Signature is INVALID!' RED
+            fi
+            # Check signature trustlevel
+            if grep -qE '^\[GNUPG:\] (NO_PUBKEY|TRUST_(UNDEFINED|NEVER|UNKNOWN|-))' <<< "$out" || ! grep -qE '^\[GNUPG:\] (VALIDSIG|BADSIG|ERRSIG|GOODSIG)' <<< "$out"; then
+                output 'Signature is UNTRUSTED!' YELLOW
+            else
+                output 'Signature is TRUSTED!' GREEN
+            fi
+            # Logging and Exit
+            if [[ $is_valid -eq 1 ]]; then
+                audit_log "Validated GPG ${logmsg} Signature: <${file}|${target:-Any}>"
+            else
+                audit_log "Failed to Validate GPG ${logmsg} Signature: <${file}|${target:-Any}>"
+                return 1
+            fi
+            ;;
+    esac
+    return 0
+}
+# <====================================================>
+#  Extra operations
+# <====================================================>
+extra_operations() {
+    local type sv1 sv2 sv3 out opt
+    # Ask user to select the operation to perform
+    choice opt 'Select an operation: ' CYAN Exit 'Change Password' 'Extended Unlocking (FSCrypt)'
+    # Switch on selected option
+    case "${opt,,}" in
+        exit) return 0;;
+        'change password')
+            # Get a vault
+            out="$(select_vault all)" || return 1
+            IFS="$SEPARATOR" read -r type sv1 sv2 sv3 <<< "$out" || return 1
+            # Switch on type
+            case "${type,,}" in
+                gocryptfs)
+                    # Edits a protector from a vault
+                    if gocryptfs -passwd "${sv2}"; then
+                        output '\nPassword changed successfully!' GREEN
+                        audit_log "Changed Password (GoCryptFS): ${sv1}"
+                    else
+                        output '\nFailed to change password!' RED
+                        return 1
+                    fi
+                    ;;
+                fscrypt)
+                     # Edits a protector from a vault
+                    if fscrypt edit-protector --file="$sv3"; then
+                        output '\nPassword changed successfully!' GREEN
+                        audit_log "Changed Password (FSCrypt): ${sv3}"
+                    else
+                        output '\nFailed to change password!' RED
+                        return 1
+                    fi
+                    ;;
+            esac
+            ;;
+        'extended unlocking (fscrypt)')
+            # Get a FSCrypt vault
+            out="$(select_vault all fscrypt)" || return 1
+            IFS="$SEPARATOR" read -r type sv1 sv2 sv3 <<< "$out" || return 1
+            # Add a protector to the vault
+            if fscrypt add-protector "$sv3"; then
+                output '\nProtector added successfully!' GREEN
+                audit_log "Protector Added (FSCrypt): ${sv3}"
+            else
+                output '\nFailed to add protector!' RED
+                return 1
+            fi
+            ;;
+    esac
+    return 0
+}
+# <====================================================>
+#  [Sequential] Crypta:
+# <====================================================>
+#  Check Dependencies
+# <====================================================>
+check_packages 'python' 'gocryptfs' 'fusermount3:fuse3' 'fzf' 'fscrypt' 'xdg-open:xdg-utils' 'lsattr:e2fsprogs' 'sudo' 'fd' 'gpg:gnupg' 'openssl' 'file'
+# <====================================================>
+#  Setup Crypta Environment
+# <====================================================>
+mkdir -p "$CONFIG"
+mkdir -p "$SIGN_DIR"
+rm -f "$ERROR_FILE"
+touch "$REGISTRY"
+# <====================================================>
+#  Main Loop
+# <====================================================>
+while true; do
+    clear
+    # <====================================================>
+    #  Print Title
+    # <====================================================>
+    title
+    # <====================================================>
+    #  Search for FSCrypt vaults
+    # <====================================================>
+    fscrypt_scan
+    # <====================================================>
+    #  Print Status
+    # <====================================================>
+    output 'Status:' PURPLE
+    # <====================================================>
+    output 'GoCryptFS Vaults (' BLUE ! !; output "$(wc -l < "$REGISTRY")" CYAN ! !; output ')' BLUE
+    while IFS="$SEPARATOR" read -r id src dest; do
+        output '> ' BLUE ! !
+        # Check if src exists, as it could be unmounted/deleted
+        if [[ -d "$src" ]]; then
+            is_open gocryptfs "$dest" && output '[+] ' GREEN ! ! || output '[-] ' RED ! !
+        else
+            output '[~] ' YELLOW ! !
+        fi
+        output "${id}: " BLUE ! !; output "$(pretty_path "$src") => $(pretty_path "$dest")" CYAN !
+    done < <(sort "$REGISTRY")
+    [[ -s "$REGISTRY" ]] && output '' OFF !
+    # <=====================================================>
+    output 'FSCrypt Vaults (' BLUE ! !; output "${#FSCRYPTS[@]}" CYAN ! !; output ')' BLUE
+    for dir in "${FSCRYPTS[@]}"; do
+        output '> ' BLUE ! !
+        is_open fscrypt "$dir" && output '[+] ' GREEN ! ! || output '[-] ' RED ! !
+        output "$(lsblk -no LABEL "$(findmnt -no SOURCE -T "$dir")")<$(basename "$dir")>: " BLUE ! !;
+        output "$(pretty_path "$dir")" CYAN !
+    done
+    [[ ${#FSCRYPTS[@]} -gt 0 ]] && output '' OFF !
+    # <====================================================>
+    sig_count=$(find "$SIGN_DIR" -maxdepth 1 -type f \( -name '*.p12' -o -name '*.pfx' \) 2>/dev/null | wc -l)
+    gpg_stats=$( { gpg --list-secret-keys --with-colons 2>/dev/null; gpg --list-keys --with-colons 2>/dev/null; } | awk -F':' '
+        /^(sec|ssb)/ {
+            flags = tolower($12)
+            if ($1 == "sec") sec_cnt++
+            if ($1 == "ssb") ssb_cnt++
+            if (flags ~ /e/) e_cnt++
+            if (flags ~ /s/) s_cnt++
+            if (flags ~ /c/) c_cnt++
+            if (flags ~ /a/) a_cnt++
+        }
+        /^pub/ { pub_cnt++ }
+        END { printf "%d|%d|%d|%d|%d|%d|%d", sec_cnt+0, ssb_cnt+0, e_cnt+0, s_cnt+0, c_cnt+0, a_cnt+0, pub_cnt+0 }
+    ')
+    IFS='|' read -r k_sec k_ssb k_e k_s k_c k_a k_pub <<< "$gpg_stats"
+    output 'Identities & Keyrings' BLUE
+    output '> Signatures:  ' BLUE ! !; output "${sig_count} imported (.pfx/.p12)" CYAN !
+    output '> GPG Private: ' BLUE ! !; output "${k_sec} master, ${k_ssb} subkeys (${k_e}E, ${k_s}S, ${k_c}C, ${k_a}A)" CYAN !
+    output '> GPG Public:  ' BLUE ! !; output "${k_pub} keys in keyring" CYAN !
+    output '' OFF !
+    # <====================================================>
+    output 'Crypta Menu:' PURPLE
+    output '> [±V] Add/Remove Vault' CYAN !
+    output '> [±S] Add/Remove Signature' CYAN !
+    output '> [±K] Add/Remove GPG Key' CYAN !
+    output '> [±O] Open/Close Vault' CYAN !
+    output '> [±E] Encrypt/Decrypt File' CYAN !
+    output '> [+] Extra Operations' CYAN !
+    output '> [V] Validate Signature' CYAN !
+    output '> [S] Sign File' CYAN !
+    output '> [R] Refresh' CYAN !
+    output '> [Q] Exit' CYAN
+    # <====================================================>
+    input opt 'Select: ' YELLOW !
+    # <====================================================>
+    case "${opt,,}" in
+        r) ;;
+        q) _exit 0;;
+        *)
+            case "${opt,,}" in
+                +v) create_vault;;
+                -v) remove_vault;;
+                +s) add_signature;;
+                -s) remove_signature;;
+                +k) add_key;;
+                -k) remove_key;;
+                +o) open_vault;;
+                -o) close_vault;;
+                +e) encrypt_file;;
+                -e) decrypt_file;;
+                +) extra_operations;;
+                v) validate_signature;;
+                s) sign_file;;
+                *) output 'Invalid option.' YELLOW; sleep 2;;
+            esac || output 'Aborted...' RED; pause
+    esac
+done
+# <====================================================>
+_exit 0
+# <====================================================>

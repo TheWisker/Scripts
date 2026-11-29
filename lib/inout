@@ -1,0 +1,296 @@
+#!/bin/bash
+# <==========================================>
+
+#   ██╗███╗   ██╗ ██████╗ ██╗   ██╗████████╗
+#   ██║████╗  ██║██╔═══██╗██║   ██║╚══██╔══╝
+#   ██║██╔██╗ ██║██║   ██║██║   ██║   ██║
+#   ██║██║╚██╗██║██║   ██║██║   ██║   ██║
+#   ██║██║ ╚████║╚██████╔╝╚██████╔╝   ██║
+#   ╚═╝╚═╝  ╚═══╝ ╚═════╝  ╚═════╝    ╚═╝
+
+# <==========================================>
+#              @Author: TheWisker
+# <==========================================>
+#            Input/Output Utilities
+# <==========================================>
+#  [Variables] Colors:
+# <==========================================>
+declare -A COLORS
+# <==========================================>
+COLORS[OFF]='\033[0m'
+COLORS[BLACK]='\033[1;30m'
+COLORS[RED]='\033[1;31m'
+COLORS[GREEN]='\033[1;32m'
+COLORS[YELLOW]='\033[1;33m'
+COLORS[BLUE]='\033[1;34m'
+COLORS[PURPLE]='\033[1;35m'
+COLORS[CYAN]='\033[1;36m'
+COLORS[WHITE]='\033[1;37m'
+# <==========================================>
+#  [Functional] Inout:
+# <==========================================>
+#  Enable log
+# <==========================================>
+log () {
+	# Redirect /dev/fd/3 to the console and stdout and stderr in append mode to the log file
+	exec 3>&1 1>>"$1" 2>&1
+}
+# <==========================================>
+#  Disable log
+# <==========================================>
+unlog () {
+	# Redirect stdout and stderr to the console and /dev/fd/3 in append mode the log file
+	exec 4>&1 1>&3 3>&4 4>&- 2>&1
+}
+# <==========================================>
+#  Gets some input in a formatted way
+# <==========================================>
+input () {
+	local var="$1" text="$2" color="$3" nnl="$4" plain="$5"
+	echo -ne "${COLORS[$color]}${text}${COLORS[OFF]}" | tee /dev/fd/3
+    unset "$var"; read -r "$var";
+    [[ "$nnl" != "!" ]] && echo -ne "\n" | tee /dev/fd/3
+    [[ "$plain" != "!" ]] && echo -ne "\n" | tee /dev/fd/3
+	return 0
+}
+# <==========================================>
+#  Displays some formatted output
+# <==========================================>
+output () {
+    local text="$1" color="$2" nnl="$3" plain="$4"
+    case "${nnl:-<}${plain:->}" in
+        "<>") printf "%b\n\n" "${COLORS[$color]}${text}${COLORS[OFF]}" | tee /dev/fd/3;;
+        "<!") printf "%b\n" "${COLORS[$color]}${text}${COLORS[OFF]}" | tee /dev/fd/3;;
+        "!>") printf "%b\n" "${COLORS[$color]}${text}${COLORS[OFF]}" | tee /dev/fd/3;;
+        "!!") printf "%b" "${COLORS[$color]}${text}${COLORS[OFF]}" | tee /dev/fd/3;;
+    esac
+	return 0
+}
+# <==========================================>
+#  Send a notification to the current user
+# <==========================================>
+notify() {
+    local app="$1" icon="$2" title="$3" message="$4"
+    notify-send --app-name="$app" --icon="$icon" "$title" "$message"
+}
+# <==========================================>
+#  Sends a notification to every graphically logged user
+# <==========================================>
+global_notify() {
+    local app="$1"
+    local icon="$2"
+    local title="$3"
+    local message="$4"
+    # Get active user sessions
+    loginctl list-sessions --no-legend | while read -r session uid _; do
+        # Skip no-seat, non-user, or non-active sessions
+        [[ "$(loginctl show-session -p Seat --value "$session")" == "" ]] && continue
+        [[ "$(loginctl show-session -p Class --value "$session")" != "user" ]] && continue
+        [[ "$(loginctl show-session -p Active --value "$session")" != "yes" ]] && continue
+        # Get current display
+        local display=$(loginctl show-session -p Display --value "$session")
+        [ -z "$display" ] && display=":0"
+        # Get DBUS address from session
+        local bus_address=$(loginctl show-session -p DBUS_SESSION_BUS_ADDRESS --value "$session")
+        [ -z "$bus_address" ] && bus_address="unix:path=/run/user/${uid}/bus"
+        # Send notification to user
+        if [ -n "$bus_address" ]; then
+            # Command with environment
+            local command="DBUS_SESSION_BUS_ADDRESS='${bus_address}' DISPLAY='${display}' notify-send --app-name='${app}' --icon='${icon}' '${title}' '${message}'"
+            # Use systemd-run with environment
+            systemd-run --uid="$uid" --system --pipe --wait /bin/bash -c "$command" &> /dev/null
+        fi
+    done
+}
+# <==========================================>
+#  Plays a libcanberra sound id for the current user
+# <==========================================>
+sound() {
+    canberra-gtk-play --id "$1"
+}
+# <==========================================>
+#  Plays a libcanberra sound id for every graphically logged user
+# <==========================================>
+global_sound() {
+    local sound="$1"
+    # Get active user sessions
+    loginctl list-sessions --no-legend | while read -r session _ user _; do
+        # Skip no-seat, non-user, or non-active sessions
+        [[ "$(loginctl show-session -p Seat --value "$session")" == "" ]] && continue
+        [[ "$(loginctl show-session -p Class --value "$session")" != "user" ]] && continue
+        [[ "$(loginctl show-session -p Active --value "$session")" != "yes" ]] && continue
+        # Use systemd-run with full user context
+        systemd-run --user --machine="${user}@.host" --quiet --wait /bin/bash -c "canberra-gtk-play --id '${sound}'"
+    done
+}
+# <==========================================>
+#  Start the animated spinner
+# <==========================================>
+start_spinner() {
+    local op="$1"
+    # Stop it if already running
+    stop_spinner || return 1
+    # Hide cursor
+    tput civis
+    # Start spinner
+    (
+        exec 2>/dev/null
+        while true; do
+            for sp in / - \\ \|; do
+                output "\r${op}... ${sp} " BLUE ! !
+                sleep 0.2
+            done
+        done
+    ) &
+    # Store its PID
+    SPINNER_PID=$!
+    # Mark it as active
+    SPINNER_RUNNING=1
+    # Setup cleanup trap
+    trap 'stop_spinner' EXIT
+    # On success
+    return 0
+}
+# <==========================================>
+#  Stop the animated spinner
+# <==========================================>
+stop_spinner() {
+    # Check if running
+    [[ $SPINNER_RUNNING -eq 1 ]] || return 0
+    # Stop spinner
+    kill "$SPINNER_PID" &>/dev/null || return 1
+    # Wait for it to finish
+    wait "$SPINNER_PID" &>/dev/null
+    # Clean spinner line
+    output "\r                                                                         \r" OFF ! !
+    # Show cursor
+    tput cnorm;
+    # Mark it as inactive
+    SPINNER_RUNNING=0
+    # On success
+    return 0
+}
+# <==========================================>
+#  Prompt the user to make a choice
+# <==========================================>
+choice() {
+    local var="$1" prompt="$2" color="$3"
+    shift 3; local opts=("$@")
+    local i=0 selection=""
+    # Print options
+    for opt in "${opts[@]}"; do
+        output "[${i}]" CYAN ! !; output " $opt" BLUE !
+        ((i++))
+    done
+    output "" OFF !
+    # Input Loop
+    while true; do
+        # Prompt user (using standard read)
+        input selection "$prompt" "$color" !
+        # Check for empry input
+        [ -z "$selection" ] && return 1
+        # Validate input, checking if number and if in valid range
+        if [[ "$selection" =~ ^[0-9]+$ ]] && [ "$selection" -ge 0 ] && [ "$selection" -lt "${#opts[@]}" ]; then
+            # Map number to value
+            local value="${opts[$((selection))]}"
+            # Assign to the variable name passed
+            printf -v "$var" "%s" "$value"
+            break
+        fi
+        # If invalid, print error and re-loop
+        output "Invalid option... Must be in range [0-$((${#opts[@]}-1))]" YELLOW
+    done
+    return 0
+}
+# <==========================================>
+#  Print last N lines of the log
+# <==========================================>
+nlog() {
+    # Define escape secuences
+    local esc=$(printf '\033')
+    local bg="${esc}[45m" # Magenta
+    local rs="${esc}[0m" fill="${esc}[K"
+    # Get last n lines of log
+    local content="$(tail -n $2 "$1")"
+    output "Last ${2} log lines:" YELLOW
+    # Print log content with background color
+    printf "${bg}%s${rs}\n\n" "$(echo "$content" | sed "s/${esc}\[0m/${rs}${bg}/g" | sed "s/$/${fill}/")" > /dev/fd/3
+}
+# <==========================================>
+#  Countdown with optional enter bypass
+# <==========================================>
+countdown() {
+    local n="$1" op="$2"
+    local paused=0 key excode=0
+    # Cache terminal settings
+    local cstty="$(stty -g)"
+    # Disable SIGINT (Ctrl+C)
+    stty -isig
+    # Hide cursor
+    tput civis
+    # Loop until n is 1
+    while (( n >= 1 )); do
+        # Format output based on pause state
+        (( paused )) && output "\r${op} in ${n}s... [PAUSED] " YELLOW ! ! || output "\r${op} in ${n}s...          " YELLOW ! !
+        # Non-blocking and non-echoing silent read
+        if IFS= read -t 1 -n 1 -s -r key 2>/dev/null; then
+            # Switch on key
+            case "$key" in
+                '') break;; # Enter key
+                ' ') (( paused ^= 1 ));; # Spacebar
+                $'\e' | $'\x03') excode=1; break;; # Esc (\e) or Ctrl+C (\x03)
+            esac
+        else
+            # Only decrement the counter if we are not paused
+            (( paused == 0 )) && (( n-- ))
+        fi
+    done
+    # Restore terminal settings
+    stty "$cstty"
+    # Output final message
+    output "\r${op}...                    " CYAN
+    # Show cursor
+    tput cnorm
+    return $excode
+}
+# <==========================================>
+#  Select a path using yazi
+# <==========================================>
+select_path() {
+    local prompt="$1" color="$2" tmp path
+    shift; shift; local filters=("$@")
+    # Loop indefinitely
+    while true; do
+        # Check if yazi is installed
+        if command -v yazi &>/dev/null; then
+            # Create temp file
+            tmp="$(mktemp)"
+            # Inform user what he is choosing
+            output "You will be asked to select the ${prompt,}" YELLOW >&2
+            pause >&2
+            # Run yazi attached to the TTY
+            yazi --chooser-file="$tmp" < /dev/tty > /dev/tty 2>/dev/null
+            # Check if user aborted
+            [[ -s "$tmp" ]] || { rm -f "$tmp"; return 1; }
+            # Force single selection
+            path="$(head -n 1 "$tmp")"; rm -f "$tmp";
+        else
+            input path "${prompt}: " $color !
+        fi
+        # Check file exists
+        [[ -f "$path" ]] || { output "File doesnt exist!" RED >&2; pause >&2; continue; }
+        # If no filters were provided, accept any file
+        [[ ${#filters[@]} -eq 0 ]] && { echo "$path"; return 0; }
+        # Loop through valid extensions
+        for ext in "${filters[@]}"; do
+            # Check if path matches extension
+            [[ "${path,,}" == *"${ext,,}" ]] && { echo "$path"; return 0; }
+        done
+        # Output invalid file message
+        output "\nInvalid file! Allowed extensions: ${filters[*]}" RED >&2
+        pause >&2
+    done
+}
+# <==========================================>
+exec 3>/dev/null
+# <==========================================>

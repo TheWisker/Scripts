@@ -1,0 +1,303 @@
+#!/bin/bash
+# <==================================================>
+
+#   ███████╗██╗███╗   ███╗ ██████╗ ██████╗  ██████╗
+#   ██╔════╝██║████╗ ████║██╔═══██╗██╔══██╗██╔════╝
+#   ███████╗██║██╔████╔██║██║   ██║██████╔╝██║  ███╗
+#   ╚════██║██║██║╚██╔╝██║██║   ██║██╔══██╗██║   ██║
+#   ███████║██║██║ ╚═╝ ██║╚██████╔╝██║  ██║╚██████╔╝
+#   ╚══════╝╚═╝╚═╝     ╚═╝ ╚═════╝ ╚═╝  ╚═╝ ╚═════╝
+
+# <==================================================>
+#                @Author: TheWisker
+# <==================================================>
+#          Interactive Similarity Organizer
+# <==================================================>
+#  [Imports] Input/Output & Utils & Fzflib:
+# <==================================================>
+source "$(dirname "${BASH_SOURCE[0]}")/../lib/inout"
+source "$(dirname "${BASH_SOURCE[0]}")/../lib/utils"
+source "$(dirname "${BASH_SOURCE[0]}")/../lib/fzflib"
+# <==================================================>
+#  [Variables] Title:
+# <==================================================>
+TITLE="
+███████╗██╗███╗   ███╗ ██████╗ ██████╗  ██████╗
+██╔════╝██║████╗ ████║██╔═══██╗██╔══██╗██╔════╝
+███████╗██║██╔████╔██║██║   ██║██████╔╝██║  ███╗
+╚════██║██║██║╚██╔╝██║██║   ██║██╔══██╗██║   ██║
+███████║██║██║ ╚═╝ ██║╚██████╔╝██║  ██║╚██████╔╝
+╚══════╝╚═╝╚═╝     ╚═╝ ╚═════╝ ╚═╝  ╚═╝ ╚═════╝"
+# <==================================================>
+#  [Sequential] Simorg:
+# <==================================================>
+#  Preview mode handling
+# <==================================================>
+if [ "$1" == "--preview" ]; then
+    preview "$2"; exit 0;
+fi
+# <==================================================>
+#  Print title
+# <==================================================>
+output "$TITLE" PURPLE
+# <==================================================>
+#  Check dependencies
+# <==================================================>
+check_packages "czkawka-cli:czkawka" "jq" "fzf" "xdg-open:xdg-utils" "ffmpeg" "identify:imagemagick"
+# <==================================================>
+#  Parse Arguments
+# <==================================================>
+TARGET_DIR="${1:-$(pwd)}"
+SCAN_TYPE="${2}"
+SENSITIVITY="${3}"
+# <==================================================>
+#  Validate Inputs
+# <==================================================>
+if [[ ! -d "$TARGET_DIR" ]]; then
+    output "Invalid directory: $TARGET_DIR" RED
+    _exit 1
+fi
+if [[ ! "$SCAN_TYPE" =~ ^(image|video|audio)$ ]]; then
+    output "Invalid type. Use: image, video, or audio." RED
+    _exit 1
+fi
+case "$SCAN_TYPE" in
+    image)
+        # Set default for image
+        [ -z "$SENSITIVITY" ] && SENSITIVITY="Small"
+        # Check if between allowed values (categories)
+        if [[ ! "$SENSITIVITY" =~ ^(Minimal|VerySmall|Small|Medium|High|VeryHigh|Original)$ ]]; then
+            output "Invalid sensitivity. Use: Minimal, VerySmall, Small, Medium, High, VeryHigh or Original." RED
+            _exit 1
+        fi
+        ;;
+    video)
+        # Set default for video
+        [ -z "$SENSITIVITY" ] && SENSITIVITY=15
+        # Check if between allowed values (integers)
+        if (( SENSITIVITY < 0 || SENSITIVITY > 20 )); then
+            output "Invalid sensitivity. Must be between 0 and 20." RED
+            _exit 1
+        fi
+        ;;
+    audio)
+        # Set default for audio
+        [ -z "$SENSITIVITY" ] && SENSITIVITY=4.0
+        # Check if between allowed values (floats)
+        if awk "BEGIN {exit !($SENSITIVITY >= 0.0 && $SENSITIVITY <= 10.0)}" < /dev/null; then
+            output "Invalid sensitivity. Must be between 0.0 and 10.0." RED
+            _exit 1
+        fi
+        ;;
+esac
+# <==================================================>
+#  Create Temporary Files
+# <==================================================>
+RAW_FILE="$(mktemp)"
+PARSED_FILE="$(mktemp)"
+trap 'rm -f "$RAW_FILE" "$PARSED_FILE"' EXIT
+# <==================================================>
+#  Czkawka Configuration Mappings
+# <==================================================>
+CZ_CMD="czkawka-cli"
+CZ_FLAGS=("-d" "$TARGET_DIR" "-p" "$RAW_FILE")
+case "$SCAN_TYPE" in
+    image)
+        CZ_SUB="image"
+        CZ_FLAGS+=("--hash-alg" "Gradient" "--similarity-preset" "$SENSITIVITY")
+        ;;
+    video)
+        CZ_SUB="video"
+        CZ_FLAGS+=("--scan-duration" "10" "--tolerance" "$SENSITIVITY")
+        ;;
+    audio)
+        CZ_SUB="music"
+        CZ_FLAGS+=("--search-method" "CONTENT" "--maximum-difference" "$SENSITIVITY")
+        ;;
+esac
+# <==================================================>
+#  Output summary before running
+# <==================================================>
+output "Starting Simorg..." PURPLE
+output "> Path: ${TARGET_DIR}" CYAN !
+output "> Type: ${SCAN_TYPE}" CYAN !
+case "$SCAN_TYPE" in
+    image) output "> Sensitivity: ${SENSITIVITY}" CYAN;;
+    video) output "> Tolerance: ${SENSITIVITY}/20" CYAN;;
+    audio) output "> Tolerance: ${SENSITIVITY}/10.0" CYAN;;
+esac
+pause
+# <==================================================>
+#  Initialize Fzflib Environment
+# <==================================================>
+fzflib_init "$TARGET_DIR"
+# <==================================================>
+#  Execute Czkawka
+# <==================================================>
+{ start_spinner "Scanning for similarities"; > "$RAW_FILE"; $CZ_CMD "$CZ_SUB" "${CZ_FLAGS[@]}" &> /dev/null || true; stop_spinner; }
+# <==================================================>
+#  Check if Czkawka's Output is Valid
+# <==================================================>
+if ! [ -s "$RAW_FILE" ] || ! jq -e . "$RAW_FILE" &>/dev/null; then
+    output "Scan failed, interrupted, or produced invalid data!" RED
+    _exit 1
+fi
+# <==================================================>
+#  Parse Czkawka Output with JQ
+# <==================================================>
+declare -A GROUP_TOTALS
+# <==================================================>
+colors=("32" "34" "35" "33")
+# <==================================================>
+> "$PARSED_FILE"; set -o pipefail;
+# <==================================================>
+start_spinner "Processing results"
+# Parse Czkawka's JSON output using Jq and feed it to a while loop
+jq -r 'to_entries | .[] | .key as $gid | .value[] | "\($gid) \(.path)"' "$RAW_FILE" | while read -r gid path; do
+    # Dump each parsed object as a line on the parsed file
+    printf "\033[1;%sm[%03d]\033[0m\t%s\n" "${colors[$((gid % 4))]}" "$gid" "$path"
+done >> "$PARSED_FILE" || { output "Failed to parse Czkawka output with Jq!" RED; stop_spinner; _exit 1; }
+# <==================================================>
+set +o pipefail; stop_spinner;
+# <==================================================>
+while read -r line; do # We cant do it above as is subshell
+    if [[ "$line" =~ \[([0-9]+)\] ]]; then
+        gid="${BASH_REMATCH[1]}"
+        # Increment total count
+        ((GROUP_TOTALS[$gid]++))
+    fi
+done < "$PARSED_FILE"
+# <==================================================>
+#  Check if results found
+# <==================================================>
+COUNT=$(wc -l < "$PARSED_FILE")
+if [ "$COUNT" -eq 0 ]; then
+    output "No similar files found." GREEN
+    _exit 0
+fi
+notify "Simorg" "dialog-information" "Scan Finished" "Found $COUNT similar items."
+# <==================================================>
+#  Run Selection (FZF)
+# <==================================================>
+# - delimiter='\t': Splits the label from the path
+# - with-nth=1,2: Shows both label and path
+# - tiebreak=index: Forces items to stay in original order
+# - preview: Uses field {2} for previewing
+# <==================================================>
+SELECTED_ITEMS="$( \
+    cat "$PARSED_FILE" | fzf \
+    --ansi \
+    --multi \
+    --cycle \
+    --style=full \
+    --color=dark \
+    --smart-case \
+    --marker='X ' \
+    --info=inline \
+    --padding 1,2 \
+    --pointer='>' \
+    --scroll-off 3 \
+    --with-nth=1,2 \
+    --ghost 'Search' \
+    --tiebreak=index \
+    --delimiter='\t' \
+    --border=rounded \
+    --prompt='->_<> ' \
+    --expect=ctrl-c,esc \
+    --preview-window=right:60% \
+    --preview="$0 --preview {2}" \
+    --header-label '<< Keybinds >>' \
+    --color 'border:#555555,label:#dddddd' \
+    --input-label '<< Select to Delete >>' \
+    --border-label '<< Similarity Organizer >>' \
+    --color 'list-border:#4b6e54,list-label:#a3d9a5' \
+    --color 'input-border:#805555,input-label:#f4bbbb' \
+    --color 'header-border:#4a76a8,header-label:#a1c4f0' \
+    --color 'preview-border:#5e5ebf,preview-label:#c0c0ff' \
+    --bind "enter:execute-silent(xdg-open {2} &>/dev/null &)" \
+    --header="ENTER: Open | TAB: Mark to Delete | ESC: Continue | ^C: Exit" \
+    --bind "focus:+transform-preview-label:[ -n {2} ] && printf '<< Previewing [%s] >>' {2}" \
+    --bind 'result:transform-list-label:[ -z "$FZF_QUERY" ] && echo "<< $FZF_MATCH_COUNT items >>" || echo "<< $FZF_MATCH_COUNT matches >>"'
+)"
+# <==================================================>
+#  Check exit reason
+# <==================================================>
+[[ "$(head -n1 <<< "$SELECTED_ITEMS")" == "ctrl-c" ]] && { output "Fzf selection aborted" YELLOW; _exit 1; }
+SELECTED_ITEMS=$(tail -n +2 <<< "$SELECTED_ITEMS")
+# <==================================================>
+#  Check selection
+# <==================================================>
+if [ -z "$SELECTED_ITEMS" ]; then
+    output "No items selected -> Exiting" YELLOW
+    _exit 0
+fi
+# <==================================================>
+#  Extract Paths
+# <==================================================>
+declare -A GROUP_SELECTED
+# <==================================================>
+ITEMS_TO_DELETE=()
+# <==================================================>
+while IFS=$'\t' read -r label path; do
+    [ -z "$path" ] && continue
+    ITEMS_TO_DELETE+=("$path")
+    # Get GID with regex
+    if [[ "$label" =~ \[([0-9]+)\] ]]; then
+        gid="${BASH_REMATCH[1]}"
+        # Store for display: format "[GID] Path"
+        DISPLAY_ITEMS+=("[$gid] $path")
+        # Increment selected count
+        ((GROUP_SELECTED[$gid]++))
+    fi
+done <<< "$SELECTED_ITEMS"
+# <==================================================>
+#  Check fully selected groups
+# <==================================================>
+for gid in "${!GROUP_SELECTED[@]}"; do
+    if [[ "${GROUP_SELECTED[$gid]}" -eq "${GROUP_TOTALS[$gid]}" ]]; then
+        FULL_GROUPS+=("$gid")
+    fi
+done
+# <==================================================>
+#  Confirm Deletion
+# <==================================================>
+output "You have selected the following items for DELETION:" BLUE
+# <==================================================>
+for item in "${DISPLAY_ITEMS[@]}"; do
+    output "> ${item}" CYAN !
+done
+# <==================================================>
+output "\nTotal items: ${#ITEMS_TO_DELETE[@]}" PURPLE
+# <==================================================>
+if [ ${#FULL_GROUPS[@]} -gt 0 ]; then
+    output "[!] WARNING: You are about to delete ALL copies of the following groups:" YELLOW
+    for gid in "${FULL_GROUPS[@]}"; do
+        output "> Group [$gid]: ${GROUP_TOTALS[$gid]} files" RED !
+    done
+    output "\n[!!] These files will be lost permanently with no duplicates remaining..." YELLOW
+fi
+# <==================================================>
+input opt "Are you sure you want to PERMANENTLY delete these items? [y/N] " RED !
+# <==================================================>
+if [[ "${opt,,}" == "y" ]]; then
+    SIZE_DELETED=0
+    output "Deleting..." RED
+    for item in "${ITEMS_TO_DELETE[@]}"; do
+        SIZE=$(stat -c %s "$item")
+        if rm -f "$item"; then
+            SIZE_DELETED=$(( SIZE_DELETED + SIZE ))
+            output "Deleted: ${item}" GREEN !
+        else
+            output "Failed: ${item}" RED !
+        fi
+    done
+    SIZE_DELETED="$(numfmt --to=iec --suffix=B --format="%.2f" $SIZE_DELETED)"
+    output "\nCleanup complete! (${SIZE_DELETED})" GREEN
+    notify "Simorg" "user-trash" "Cleanup Complete" "Deleted ${SIZE_DELETED}."
+    pause
+else
+    output "Operation cancelled." YELLOW
+fi
+# <==================================================>
+_exit 0
+# <==================================================>
