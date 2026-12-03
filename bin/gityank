@@ -31,8 +31,8 @@ update_repo() {
     source "${SCRIPT_DIR}/../lib/parallel"
     # Initialize worker
     worker_init
-    # Parse argument string "name|path|owner|dmask|fmask|hook|url"
-    IFS='|' read -r name path owner dmask fmask hook url <<< "$1"
+    # Parse argument string "name|path|owner|dmask|fmask|hook|url|shallow"
+    IFS='|' read -r name path owner dmask fmask hook url shallow <<< "$1"
     # Initial status
     plog "Pending..." WHITE
     # Only use sudo when target owner differs from current user
@@ -48,7 +48,9 @@ update_repo() {
         pevent "[CLONE] Cloning '${name}'..." BLUE
         plog "Cloning..." CYAN
         mkdir -p "$(dirname "$path")"
-        if output=$("${git_prefix[@]}" git clone "$url" "$path" 2>&1); then
+        local clone_args=()
+        [[ "$shallow" == "1" ]] && clone_args=(--depth=1 --single-branch)
+        if output=$("${git_prefix[@]}" git clone "${clone_args[@]}" "$url" "$path" 2>&1); then
             pevent "[CLONED] '${name}' cloned successfully." GREEN
         else
             pevent "[FAIL] '${name}' failed to clone!" RED
@@ -60,8 +62,27 @@ update_repo() {
         pevent "[START] Updating '${name}'..." BLUE
         plog "Pulling..." CYAN
 
+        if [[ "$shallow" == "1" ]]; then
+            local old_head new_head
+            old_head=$("${git_prefix[@]}" git -C "$path" rev-parse HEAD 2>/dev/null)
+            if output=$("${git_prefix[@]}" git -C "$path" fetch --depth=1 origin 2>&1 &&
+                "${git_prefix[@]}" git -C "$path" reset --hard FETCH_HEAD 2>&1 &&
+                "${git_prefix[@]}" git -C "$path" reflog expire --expire=all --all 2>&1 &&
+                "${git_prefix[@]}" git -C "$path" gc --prune=now --quiet 2>&1); then
+                new_head=$("${git_prefix[@]}" git -C "$path" rev-parse HEAD 2>/dev/null)
+                if [[ -n "$old_head" && "$old_head" == "$new_head" ]]; then
+                    pevent "[OK] '${name}' is up to date." GREEN
+                else
+                    pevent "[UPDATED] '${name}' pulled changes." GREEN
+                fi
+            else
+                pevent "[FAIL] '${name}' failed to update!" RED
+                plog "Failed!" RED
+                worker_cleanup
+                return 1
+            fi
         # Perform Git Pull
-        if output=$("${git_prefix[@]}" git -C "$path" pull 2>&1); then
+        elif output=$("${git_prefix[@]}" git -C "$path" pull 2>&1); then
             # Check if actually updated or up to date
             if [[ "$output" == *"Already up to date."* ]]; then
                 pevent "[OK] '${name}' is up to date." GREEN
@@ -136,6 +157,7 @@ done
 # <==========================================================>
 #  Get operation mode
 # <==========================================================>
+declare -A SHALLOW
 case "$MODE" in
     user)
         source "${HOME}/.config/gityank.conf"
@@ -178,9 +200,10 @@ for name in "${!REPOS[@]}"; do
     fmask="${FMASK[$name]}"
     hook="${HOOKS[$name]:-none}"
     url="${URL[$name]:-}"
+    shallow="${SHALLOW[$name]:-0}"
 
     # Prepare argument string
-    arg="${name}|${path}|${owner}|${dmask}|${fmask}|${hook}|${url}"
+    arg="${name}|${path}|${owner}|${dmask}|${fmask}|${hook}|${url}|${shallow}"
     printf "%s\0" "$arg"
     ((count++))
 done | xargs -0 -P "$PARALLEL_JOBS" -I {} bash -c 'update_repo "$1"' _ "{}" &
