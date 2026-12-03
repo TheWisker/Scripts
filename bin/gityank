@@ -31,40 +31,58 @@ update_repo() {
     source "${SCRIPT_DIR}/../lib/parallel"
     # Initialize worker
     worker_init
-    # Parse argument string "name|path|owner|dmask|fmask|hook"
-    IFS='|' read -r name path owner dmask fmask hook <<< "$1"
+    # Parse argument string "name|path|owner|dmask|fmask|hook|url"
+    IFS='|' read -r name path owner dmask fmask hook url <<< "$1"
     # Initial status
     plog "Pending..." WHITE
-    # Check existence
+    # Only use sudo when target owner differs from current user
+    local git_prefix=()
+    [[ "$owner" != "$(id -un)" ]] && git_prefix=(sudo -u "$owner")
+    # Clone if missing and URL is provided, otherwise pull updates
     if [ ! -d "$path" ]; then
-        pevent "[SKIP] '${name}' path does not exist." YELLOW
-        worker_cleanup
-        return 1
-    fi
-
-    pevent "[START] Updating '${name}'..." BLUE
-    plog "Pulling..." CYAN
-
-    # Perform Git Pull
-    if output=$(sudo -u "$owner" git -C "$path" pull 2>&1); then
-        # Check if actually updated or up to date
-        if [[ "$output" == *"Already up to date."* ]]; then
-            pevent "[OK] '${name}' is up to date." GREEN
+        if [[ -z "$url" ]]; then
+            pevent "[SKIP] '${name}' path does not exist." YELLOW
+            worker_cleanup
+            return 1
+        fi
+        pevent "[CLONE] Cloning '${name}'..." BLUE
+        plog "Cloning..." CYAN
+        mkdir -p "$(dirname "$path")"
+        if output=$("${git_prefix[@]}" git clone "$url" "$path" 2>&1); then
+            pevent "[CLONED] '${name}' cloned successfully." GREEN
         else
-            pevent "[UPDATED] '${name}' pulled changes." GREEN
+            pevent "[FAIL] '${name}' failed to clone!" RED
+            plog "Failed!" RED
+            worker_cleanup
+            return 1
         fi
     else
-        pevent "[FAIL] '${name}' failed to update!" RED
-        plog "Failed!" RED
-        worker_cleanup
-        return 1
+        pevent "[START] Updating '${name}'..." BLUE
+        plog "Pulling..." CYAN
+
+        # Perform Git Pull
+        if output=$("${git_prefix[@]}" git -C "$path" pull 2>&1); then
+            # Check if actually updated or up to date
+            if [[ "$output" == *"Already up to date."* ]]; then
+                pevent "[OK] '${name}' is up to date." GREEN
+            else
+                pevent "[UPDATED] '${name}' pulled changes." GREEN
+            fi
+        else
+            pevent "[FAIL] '${name}' failed to update!" RED
+            plog "Failed!" RED
+            worker_cleanup
+            return 1
+        fi
     fi
 
     plog "Permissions..." CYAN
 
-    # Ensure permissions
-    if ! chown -R "${owner}:${owner}" "$path"; then
-        pevent "[WARN] '${name}' chown failed." YELLOW
+    # Ensure permissions (only root can chown across users)
+    if [[ "$EUID" -eq 0 ]]; then
+        if ! chown -R "${owner}:${owner}" "$path"; then
+            pevent "[WARN] '${name}' chown failed." YELLOW
+        fi
     fi
 
     if [[ -n "$dmask" ]]; then
@@ -79,7 +97,7 @@ update_repo() {
     if [[ -n "$hook" && "$hook" != "none" ]]; then
         plog "Running hook..." MAGENTA
         pevent "[HOOK] Executing hook for '${name}'..." YELLOW
-        if eval "$hook" > /dev/null 2>&1; then
+        if (cd "$path" && eval "$hook") > /dev/null 2>&1; then
             pevent "[HOOK] '${name}' hook executed." GREEN
         else
             pevent "[HOOK] '${name}' hook failed!" RED
@@ -98,9 +116,27 @@ export -f update_repo
 # <==========================================================>
 check_packages "git" "find:findutils" "xargs:findutils"
 # <==========================================================>
+#  Parse arguments (mode, jobs, --noconfirm)
+# <==========================================================>
+MODE=""
+PARALLEL_JOBS=""
+NOCONFIRM=0
+for arg in "$@"; do
+    case "$arg" in
+        --noconfirm) NOCONFIRM=1 ;;
+        *)
+            if [[ -z "$MODE" ]]; then
+                MODE="$arg"
+            elif [[ -z "$PARALLEL_JOBS" ]]; then
+                PARALLEL_JOBS="$arg"
+            fi
+            ;;
+    esac
+done
+# <==========================================================>
 #  Get operation mode
 # <==========================================================>
-case "$1" in
+case "$MODE" in
     user)
         source "${HOME}/.config/gityank.conf"
         ;;
@@ -120,12 +156,12 @@ esac
 #  Configure Parallelism
 # <==========================================================>
 # Use second argument as job count if provided, else 4
-export PARALLEL_JOBS="${2:-4}"
+export PARALLEL_JOBS="${PARALLEL_JOBS:-4}"
 # <==========================================================>
 output "Starting Gityank..." PURPLE
-output "> Mode: ${1}" CYAN !
+output "> Mode: ${MODE}" CYAN !
 output "> Jobs: ${PARALLEL_JOBS}" CYAN
-pause
+(( NOCONFIRM )) || pause
 # <==========================================================>
 #  Initialize Parallel Dashboard
 # <==========================================================>
@@ -141,9 +177,10 @@ for name in "${!REPOS[@]}"; do
     dmask="${DMASK[$name]}"
     fmask="${FMASK[$name]}"
     hook="${HOOKS[$name]:-none}"
+    url="${URL[$name]:-}"
 
     # Prepare argument string
-    arg="${name}|${path}|${owner}|${dmask}|${fmask}|${hook}"
+    arg="${name}|${path}|${owner}|${dmask}|${fmask}|${hook}|${url}"
     printf "%s\0" "$arg"
     ((count++))
 done | xargs -0 -P "$PARALLEL_JOBS" -I {} bash -c 'update_repo "$1"' _ "{}" &
