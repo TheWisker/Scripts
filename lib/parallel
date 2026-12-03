@@ -15,8 +15,9 @@
 # <==================================================================>
 #  [Imports] Input/Output & Utils:
 # <==================================================================>
-source "$(dirname "${BASH_SOURCE[0]}")/inout" # Relative sourcing
-source "$(dirname "${BASH_SOURCE[0]}")/utils" # Relative sourcing
+export PARALLEL_LIB_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+source "${PARALLEL_LIB_DIR}/inout" # Relative sourcing
+source "${PARALLEL_LIB_DIR}/utils" # Relative sourcing
 # <==================================================================>
 #  [Functional] Paralell:
 # <==================================================================>
@@ -40,7 +41,7 @@ parallel_init() {
 # <==================================================================>
 worker_init() {
     # Source locally in subshell
-    source "$(dirname "${BASH_SOURCE[0]}")/inout"
+    source "${PARALLEL_LIB_DIR}/inout"
     local tmp_dir="${1:-$PARALLEL_TMP}"
     # Acquire Slot ID
     SLOT_ID=-1

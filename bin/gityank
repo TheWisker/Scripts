@@ -15,9 +15,10 @@
 # <==========================================================>
 #  [Imports] Input/Output & Utils & Parallel:
 # <==========================================================>
-source "$(dirname "${BASH_SOURCE[0]}")/../lib/inout"
-source "$(dirname "${BASH_SOURCE[0]}")/../lib/utils"
-source "$(dirname "${BASH_SOURCE[0]}")/../lib/parallel"
+export SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+source "${SCRIPT_DIR}/../lib/inout"
+source "${SCRIPT_DIR}/../lib/utils"
+source "${SCRIPT_DIR}/../lib/parallel"
 # <==========================================================>
 #  [Functional] Gityank:
 # <==========================================================>
@@ -25,9 +26,9 @@ source "$(dirname "${BASH_SOURCE[0]}")/../lib/parallel"
 # <==========================================================>
 update_repo() {
     # Source locally in subshell
-    source "$(dirname "${BASH_SOURCE[0]}")/../lib/inout"
-    source "$(dirname "${BASH_SOURCE[0]}")/../lib/utils"
-    source "$(dirname "${BASH_SOURCE[0]}")/../lib/parallel"
+    source "${SCRIPT_DIR}/../lib/inout"
+    source "${SCRIPT_DIR}/../lib/utils"
+    source "${SCRIPT_DIR}/../lib/parallel"
     # Initialize worker
     worker_init
     # Parse argument string "name|path|owner|dmask|fmask|hook"
