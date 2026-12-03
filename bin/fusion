@@ -82,7 +82,7 @@ exec_update() {
 # <=================================================>
 ud_clamav() {
     if ! command -v freshclam &>/dev/null; then STATUS_MAP["ClamAV"]="SKIPPED"; return 0; fi
-    exec_update "ClamAV" "freshclam --quiet"
+    exec_update "ClamAV" "sudo freshclam --quiet"
 }
 # <=================================================>
 #  Update USER and SYSTEM git repositories
@@ -90,22 +90,32 @@ ud_clamav() {
 ud_gityank() {
     # We treat these as separate tasks for better granularity
     exec_update "GitYank-User" "gityank user"
-    exec_update "GitYank-System" "gityank system"
+    exec_update "GitYank-System" "sudo gityank system"
 }
 # <=================================================>
 #  Update Arch Linux keyring
 # <=================================================>
 ud_archkeyring() {
-    exec_update "ArchKeyring" "pacman -Sy --noconfirm archlinux-keyring"
+    exec_update "ArchKeyring" "sudo pacman -Sy --noconfirm archlinux-keyring"
+}
+# <=================================================>
+#  Ensure builder runtime directory & signing key
+# <=================================================>
+ensure_builder_env() {
+    sudo install -d -o builder -g builder -m 755 /tmp/fusion || return 1
+    if [[ -r /var/local/fusion/keys/stellarch.sec.asc ]]; then
+        sudo -u builder gpg --batch --import < /var/local/fusion/keys/stellarch.sec.asc &>/dev/null || return 1
+    fi
 }
 # <=================================================>
 #  Update system packages using paru
 # <=================================================>
 ud_packages() {
     if command -v paru &>/dev/null; then
-        exec_update "Packages" "paru -Syu --noconfirm"
+        ensure_builder_env || { STATUS_MAP["Packages"]="FAILED"; return 1; }
+        exec_update "Packages" "sudo -u builder paru -Syu --noconfirm"
     else
-        exec_update "Packages" "pacman -Syu --noconfirm"
+        exec_update "Packages" "sudo pacman -Syu --noconfirm"
     fi
 }
 # <=================================================>
@@ -199,10 +209,12 @@ print_report() {
 sudo_keepalive || _exit 1
 # <=================================================>
 
-trap 'rm -f /tmp/fusion_*.log' EXIT
+trap 'rm -f /tmp/fusion_*.log; sudo rm -rf /tmp/fusion/.gnupg' EXIT
 
-# Ensure log directory exists
-[[ -d "$(dirname "$LOGFILE")" ]] || sudo mkdir -p "$(dirname "$LOGFILE")"
+# Ensure log directory exists and is writable by current user
+_log_dir="$(dirname "$LOGFILE")"
+[[ -d "$_log_dir" ]] || sudo install -d -o "$USER" -g "$USER" -m 755 "$_log_dir"
+[[ -w "$_log_dir" ]] || sudo chown "$USER:$USER" "$_log_dir"
 
 # <=================================================>
 #  Start logging all output
@@ -257,7 +269,7 @@ case "$1" in
         # Check we have connection
         check_network || _exit 1
         # Install specified packages
-        { start_spinner "[Packages] Installing packages"; paru -Sy --noconfirm "${pkgs[@]}" || { output "[Packages] Failed to install packages!" RED; stop_spinner; _exit 1; }; stop_spinner; }
+        { start_spinner "[Packages] Installing packages"; ensure_builder_env && sudo -u builder paru -Sy --noconfirm "${pkgs[@]}" || { output "[Packages] Failed to install packages!" RED; stop_spinner; _exit 1; }; stop_spinner; }
         output "[Packages] Installed packages successfully!" GREEN
     ;;
     *)
