@@ -63,9 +63,9 @@ output "> Message:           ${FAILSAFE_MESSAGE:-No message provided.}" WHITE
 # <=============================================================>
 notify 'Stellarch Failsafe' 'dialog-warning' 'System Rollback Executed' "Restored from: ${FAILSAFE_RESTORED_FROM:-Unknown}\nBroken root isolated for debugging."
 # <=============================================================>
-#  Remove lockfile without sudo
+#  Remove lockfile using targeted sudoers rule (or directly if root)
 # <=============================================================>
-if rm -f "${LOCKFILE}" 2>/dev/null; then
+if sudo -n rm -f "${LOCKFILE}" 2>/dev/null || rm -f "${LOCKFILE}" 2>/dev/null; then
     output "Lockfile removed successfully." GREEN
 else
     output "Failed to remove lockfile! Check permissions." RED
