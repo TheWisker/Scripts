@@ -17,14 +17,19 @@
 # <==========================================================>
 source "$(dirname "${BASH_SOURCE[0]}")/../lib/inout"
 # <==========================================================>
+#  [Variables] Options:
+# <==========================================================>
+PRUNE_LFS=0
+# <==========================================================>
 #  [Functional] Gitprune:
 # <==========================================================>
 #  Print usage help
 # <==========================================================>
 usage() {
-    output "Usage: gitprune <on|off|true|false|1|0>" BLUE !
-    output "  on  / true  / 1 : Fetch origin, verify sync, and prune local history to 1 commit per branch." WHITE !
-    output "  off / false / 0 : Fetch origin and restore full commit history and tags (--unshallow)." WHITE
+    output "Usage: gitprune [-l|--lfs] <on|off|true|false|1|0>" BLUE !
+    output "  -l, --lfs        : Also run 'git lfs prune' in 'on' mode if the repo uses LFS." WHITE !
+    output "  on  / true  / 1  : Fetch origin, verify sync, and prune local history to 1 commit per branch." WHITE !
+    output "  off / false / 0  : Fetch origin and restore full commit history and tags (--unshallow)." WHITE
 }
 # <==========================================================>
 #  Return human-readable size of the git directory
@@ -154,6 +159,25 @@ prune_on() {
         exit 1
     fi
 
+    # Optionally prune unreferenced LFS objects when requested and LFS is present
+    if [[ "$PRUNE_LFS" -eq 1 ]]; then
+        local lfs_dir
+        lfs_dir="$(git rev-parse --git-path lfs)"
+        if [[ -d "$lfs_dir" ]]; then
+            if ! command -v git-lfs &>/dev/null; then
+                output "LFS directory present but 'git-lfs' is not installed!" RED >&2
+                exit 1
+            fi
+            output "Pruning old LFS objects..." BLUE !
+            if ! git lfs prune --verify-remote; then
+                output "Failed to prune LFS objects!" RED >&2
+                exit 1
+            fi
+        else
+            output "Skipping LFS prune (no LFS cache in repository)." YELLOW !
+        fi
+    fi
+
     size_after="$(git_dir_size "$git_dir")"
     commits_after="$(git rev-list --count HEAD 2>/dev/null)"
     output "Pruned to ${commits_after} commit(s) on HEAD (.git: ${size_before} -> ${size_after})." GREEN
@@ -188,18 +212,40 @@ prune_off() {
     output "Restored full history (${commits_after} commit(s) on HEAD, .git: ${size_before} -> ${size_after})." GREEN
 }
 # <==========================================================>
-#  Parse CLI argument and execute action
+#  Parse CLI arguments and execute action
 # <==========================================================>
-if [[ $# -ne 1 ]]; then
+action=""
+for arg in "$@"; do
+    case "${arg,,}" in
+        -h|--help)
+            usage
+            exit 0
+            ;;
+        -l|--lfs)
+            PRUNE_LFS=1
+            ;;
+        on|true|1|off|false|0)
+            if [[ -n "$action" ]]; then
+                output "Multiple actions specified!" RED >&2
+                usage >&2
+                exit 1
+            fi
+            action="${arg,,}"
+            ;;
+        *)
+            output "Invalid argument '$arg'!" RED >&2
+            usage >&2
+            exit 1
+            ;;
+    esac
+done
+
+if [[ -z "$action" ]]; then
     usage >&2
     exit 1
 fi
 
-case "${1,,}" in
-    -h|--help)
-        usage
-        exit 0
-        ;;
+case "$action" in
     on|true|1)
         validate_repo
         prune_on
@@ -207,10 +253,5 @@ case "${1,,}" in
     off|false|0)
         validate_repo
         prune_off
-        ;;
-    *)
-        output "Invalid argument '$1'!" RED >&2
-        usage >&2
-        exit 1
         ;;
 esac
