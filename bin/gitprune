@@ -1,0 +1,216 @@
+#!/bin/bash
+# <==========================================================>
+
+#    ██████╗ ██╗████████╗██████╗ ██████╗ ██╗   ██╗███╗   ██╗███████╗
+#   ██╔════╝ ██║╚══██╔══╝██╔══██╗██╔══██╗██║   ██║████╗  ██║██╔════╝
+#   ██║  ███╗██║   ██║   ██████╔╝██████╔╝██║   ██║██╔██╗ ██║█████╗
+#   ██║   ██║██║   ██║   ██╔═══╝ ██╔══██╗██║   ██║██║╚██╗██║██╔══╝
+#   ╚██████╔╝██║   ██║   ██║     ██║  ██║╚██████╔╝██║ ╚████║███████╗
+#    ╚═════╝ ╚═╝   ╚═╝   ╚═╝     ╚═╝  ╚═╝ ╚═════╝ ╚═╝  ╚═══╝╚══════╝
+
+# <==========================================================>
+#                      @Author: TheWisker
+# <==========================================================>
+#     Prune or restore local git history safely against origin
+# <==========================================================>
+#  [Imports] Input/Output:
+# <==========================================================>
+source "$(dirname "${BASH_SOURCE[0]}")/../lib/inout"
+# <==========================================================>
+#  [Functional] Gitprune:
+# <==========================================================>
+#  Print usage help
+# <==========================================================>
+usage() {
+    output "Usage: gitprune <on|off|true|false|1|0>" BLUE !
+    output "  on  / true  / 1 : Fetch origin, verify sync, and prune local history to 1 commit per branch." WHITE !
+    output "  off / false / 0 : Fetch origin and restore full commit history and tags (--unshallow)." WHITE
+}
+# <==========================================================>
+#  Return human-readable size of the git directory
+# <==========================================================>
+git_dir_size() {
+    local git_dir="$1"
+    du -sh "$git_dir" 2>/dev/null | awk '{print $1}'
+}
+# <==========================================================>
+#  Validate repository state and ensure origin is reachable
+# <==========================================================>
+validate_repo() {
+    if ! command -v git &>/dev/null; then
+        output "Required binary 'git' not found!" RED >&2
+        exit 1
+    fi
+
+    if [[ "$(git rev-parse --is-inside-work-tree 2>/dev/null)" != "true" ]]; then
+        output "Not inside a git repository worktree!" RED >&2
+        exit 1
+    fi
+
+    # Refuse running from a subdirectory; submodules invoked at their own root are allowed
+    local cdup toplevel
+    cdup="$(git rev-parse --show-cdup 2>/dev/null)"
+    toplevel="$(git rev-parse --show-toplevel 2>/dev/null)"
+    if [[ -n "$cdup" || "$(pwd -P)" != "$toplevel" ]]; then
+        output "Run gitprune from the repository root (not a subdirectory)!" RED >&2
+        exit 1
+    fi
+
+    if ! git remote get-url origin &>/dev/null; then
+        output "Remote 'origin' is not configured!" RED >&2
+        exit 1
+    fi
+
+    if ! git symbolic-ref -q HEAD &>/dev/null; then
+        output "Detached HEAD is not supported!" RED >&2
+        exit 1
+    fi
+}
+# <==========================================================>
+#  Verify current branch is synced and no local branch is unpushed
+# <==========================================================>
+verify_synced() {
+    local current_branch upstream counts ahead behind
+    current_branch="$(git symbolic-ref --short -q HEAD)"
+    upstream="refs/remotes/origin/${current_branch}"
+
+    if ! git rev-parse --verify --quiet "$upstream" &>/dev/null; then
+        output "Current branch '${current_branch}' does not exist on 'origin'!" RED >&2
+        exit 1
+    fi
+
+    counts="$(git rev-list --left-right --count "HEAD...${upstream}" 2>/dev/null)" || {
+        output "Failed to compare '${current_branch}' with 'origin/${current_branch}'!" RED >&2
+        exit 1
+    }
+    read -r ahead behind <<< "$counts"
+    if [[ "$ahead" != "0" || "$behind" != "0" ]]; then
+        output "Branch '${current_branch}' is not in sync with 'origin/${current_branch}' (ahead: ${ahead}, behind: ${behind})!" RED >&2
+        exit 1
+    fi
+
+    # Refuse if any other local branch has unpushed commits or no origin counterpart
+    local branch ref_origin unpushed
+    while IFS= read -r branch; do
+        [[ -z "$branch" || "$branch" == "$current_branch" ]] && continue
+        ref_origin="refs/remotes/origin/${branch}"
+        if ! git rev-parse --verify --quiet "$ref_origin" &>/dev/null; then
+            output "Local branch '${branch}' is not pushed to 'origin'!" RED >&2
+            exit 1
+        fi
+        unpushed="$(git rev-list --count "${ref_origin}..refs/heads/${branch}" 2>/dev/null)" || {
+            output "Failed to inspect local branch '${branch}'!" RED >&2
+            exit 1
+        }
+        if [[ "$unpushed" != "0" ]]; then
+            output "Local branch '${branch}' has ${unpushed} unpushed commit(s)!" RED >&2
+            exit 1
+        fi
+    done < <(git for-each-ref --format='%(refname:short)' refs/heads/)
+}
+# <==========================================================>
+#  Prune repository to depth 1 per branch
+# <==========================================================>
+prune_on() {
+    output "Fetching from 'origin'..." BLUE !
+    if ! git fetch --prune origin; then
+        output "Failed to fetch from 'origin'! Aborting." RED >&2
+        exit 1
+    fi
+
+    verify_synced
+
+    local git_dir shallow_file size_before size_after commits_after
+    git_dir="$(git rev-parse --git-dir)"
+    shallow_file="$(git rev-parse --git-path shallow)"
+    size_before="$(git_dir_size "$git_dir")"
+
+    # Remove local tags and prevent future fetches from pulling historical tags back
+    local tags
+    tags="$(git tag -l)"
+    if [[ -n "$tags" ]]; then
+        while IFS= read -r tag; do
+            [[ -n "$tag" ]] && git tag -d "$tag" >/dev/null
+        done <<< "$tags"
+    fi
+    git config remote.origin.tagOpt --no-tags
+
+    # Pin each local and origin tracking branch tip as a shallow boundary
+    {
+        git for-each-ref --format='%(objectname)' refs/heads/
+        git for-each-ref --format='%(symref) %(objectname)' refs/remotes/origin/ | awk '$1 == "" {print $2}'
+    } | sort -u > "$shallow_file" || {
+        output "Failed to write shallow boundary file!" RED >&2
+        exit 1
+    }
+
+    if ! git reflog expire --expire=all --all; then
+        output "Failed to expire reflogs!" RED >&2
+        exit 1
+    fi
+
+    if ! git -c pack.window=0 gc --prune=now --quiet; then
+        output "Failed to garbage-collect git objects!" RED >&2
+        exit 1
+    fi
+
+    size_after="$(git_dir_size "$git_dir")"
+    commits_after="$(git rev-list --count HEAD 2>/dev/null)"
+    output "Pruned to ${commits_after} commit(s) on HEAD (.git: ${size_before} -> ${size_after})." GREEN
+}
+# <==========================================================>
+#  Restore full repository history and tags from origin
+# <==========================================================>
+prune_off() {
+    local git_dir size_before size_after commits_after current_tag_opt
+    git_dir="$(git rev-parse --git-dir)"
+    size_before="$(git_dir_size "$git_dir")"
+
+    current_tag_opt="$(git config --local --get remote.origin.tagOpt 2>/dev/null || true)"
+    [[ "$current_tag_opt" == "--no-tags" ]] && git config --local --unset remote.origin.tagOpt
+
+    if [[ "$(git rev-parse --is-shallow-repository 2>/dev/null)" == "true" ]]; then
+        output "Unshallowing repository from 'origin'..." BLUE !
+        if ! git fetch --unshallow --tags origin; then
+            output "Failed to unshallow from 'origin'!" RED >&2
+            exit 1
+        fi
+    else
+        output "Repository is already unshallowed; fetching tags from 'origin'..." BLUE !
+        if ! git fetch --tags origin; then
+            output "Failed to fetch from 'origin'!" RED >&2
+            exit 1
+        fi
+    fi
+
+    size_after="$(git_dir_size "$git_dir")"
+    commits_after="$(git rev-list --count HEAD 2>/dev/null)"
+    output "Restored full history (${commits_after} commit(s) on HEAD, .git: ${size_before} -> ${size_after})." GREEN
+}
+# <==========================================================>
+#  Parse CLI argument and execute action
+# <==========================================================>
+if [[ $# -ne 1 ]]; then
+    usage >&2
+    exit 1
+fi
+
+case "${1,,}" in
+    -h|--help)
+        usage
+        exit 0
+        ;;
+    on|true|1)
+        validate_repo
+        prune_on
+        ;;
+    off|false|0)
+        validate_repo
+        prune_off
+        ;;
+    *)
+        output "Invalid argument '$1'!" RED >&2
+        usage >&2
+        exit 1
+        ;;
+esac
