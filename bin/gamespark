@@ -121,6 +121,7 @@ mkdir -p "$(dirname "$AUDITPATH")"
 # <==============================================================================>
 restore() {
     local rc=$?
+    [[ -n "${TAGGER_PID:-}" ]] && kill "$TAGGER_PID" 2>/dev/null || true
     rm -f "$LOCKFILE"
     # <==============================================================================>
     #  Notify of halt
@@ -175,6 +176,32 @@ done
 # <==============================================================================>
 echo "[$(date '+%Y-%m-%d %H:%M:%S')] <${game}>: STARTED" >> "$AUDITPATH"
 # <==============================================================================>
+#  Tag newly spawned game windows for Hyprland rules (descendant PIDs only)
+# <==============================================================================>
+tag_game_windows() {
+    local root_pid="$1" deadline=$((SECONDS + 30))
+    command -v hyprctl &>/dev/null && [[ -n "${HYPRLAND_INSTANCE_SIGNATURE:-}" ]] || return 0
+    local -A tagged=()
+    while (( SECONDS < deadline )) && kill -0 "$root_pid" 2>/dev/null; do
+        local pids=("$root_pid") i=0
+        while (( i < ${#pids[@]} )); do
+            while IFS= read -r cpid; do
+                [[ -n "$cpid" ]] && pids+=("$cpid")
+            done < <(pgrep -P "${pids[$i]}" 2>/dev/null)
+            ((i++))
+        done
+        local pid_regex
+        pid_regex="^($(IFS='|'; echo "${pids[*]}"))$"
+        while IFS=$'\t' read -r addr wpid; do
+            if [[ -n "$addr" && -z "${tagged[$addr]:-}" && "$wpid" =~ $pid_regex ]]; then
+                hyprctl dispatch tagwindow +game "address:${addr}" >/dev/null 2>&1
+                tagged["$addr"]=1
+            fi
+        done < <(hyprctl clients -j 2>/dev/null | jq -r '.[] | "\(.address)\t\(.pid)"' 2>/dev/null)
+        sleep 1
+    done
+}
+# <==============================================================================>
 #  Run game
 # <==============================================================================>
 if [[ "$GAMESCOPE" == 1 ]]; then
@@ -183,13 +210,17 @@ if [[ "$GAMESCOPE" == 1 ]]; then
         --who="Game Process" \
         --why="Gaming Session" \
         --what=idle:sleep \
-        gamemoderun gamescope "${GAMESCOPE_ARGS[@]}" --mangoapp -- "${cmd[@]}"
+        gamemoderun gamescope "${GAMESCOPE_ARGS[@]}" --mangoapp -- "${cmd[@]}" &
 else
     systemd-inhibit \
         --mode=block \
         --who="Game Process" \
         --why="Gaming Session" \
         --what=idle:sleep \
-        gamemoderun mangohud "${cmd[@]}"
+        gamemoderun mangohud "${cmd[@]}" &
 fi
+GAME_PID=$!
+tag_game_windows "$GAME_PID" &
+TAGGER_PID=$!
+wait "$GAME_PID"
 # <==============================================================================>
