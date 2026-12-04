@@ -1,0 +1,96 @@
+#!/bin/bash
+# <=======================================================>
+
+#   ██╗███╗   ███╗ ██████╗  ██████╗  ██████╗██████╗
+#   ██║████╗ ████║██╔════╝ ██╔═══██╗██╔════╝██╔══██╗
+#   ██║██╔████╔██║██║  ███╗██║   ██║██║     ██████╔╝
+#   ██║██║╚██╔╝██║██║   ██║██║   ██║██║     ██╔══██╗
+#   ██║██║ ╚═╝ ██║╚██████╔╝╚██████╔╝╚██████╗██║  ██║
+#   ╚═╝╚═╝     ╚═╝ ╚═════╝  ╚═════╝  ╚═════╝╚═╝  ╚═╝
+
+# <=======================================================>
+#                    @Author: TheWisker
+# <=======================================================>
+#          Extract Text (OCR) from Image or Path
+# <=======================================================>
+#  [Imports] Input/Output:
+# <=======================================================>
+source "$(dirname "${BASH_SOURCE[0]}")/../lib/inout"
+# <=======================================================>
+#  [Variables] Defaults:
+# <=======================================================>
+OCR_LANGS="${IMGOCR_LANGS:-eng+spa}"
+TMP_FILE=""
+# <=======================================================>
+#  [Functional] Imgocr:
+# <=======================================================>
+#  Clean up temporary buffer file on exit
+# <=======================================================>
+cleanup() {
+    [[ -n "$TMP_FILE" ]] && rm -f "$TMP_FILE"
+}
+trap cleanup EXIT
+# <=======================================================>
+#  Print usage help
+# <=======================================================>
+usage() {
+    output "Usage: imgocr [-l langs] [image_path | -]" BLUE !
+    output "Accepts an image path as argument, or raw image bytes / a file path via stdin." WHITE
+}
+# <=======================================================>
+#  Parse CLI options
+# <=======================================================>
+while getopts ':l:h' opt; do
+    case "$opt" in
+        l) OCR_LANGS="$OPTARG";;
+        h) usage; exit 0;;
+        *) usage >&2; exit 1;;
+    esac
+done
+shift $((OPTIND - 1))
+# <=======================================================>
+#  Verify tesseract is installed
+# <=======================================================>
+if ! command -v tesseract &>/dev/null; then
+    output "Required binary 'tesseract' not found!" RED >&2
+    exit 1
+fi
+# <=======================================================>
+#  Resolve input source (file argument, piped path, or piped image bytes)
+# <=======================================================>
+input_target=""
+if [[ $# -gt 0 && "$1" != '-' ]]; then
+    if [[ ! -r "$1" ]]; then
+        output "Cannot read image file '$1'!" RED >&2
+        exit 1
+    fi
+    input_target="$1"
+elif [[ ! -t 0 ]]; then
+    TMP_FILE="$(mktemp)" || exit 1
+    cat > "$TMP_FILE"
+    if [[ ! -s "$TMP_FILE" ]]; then
+        output "Empty input on stdin!" RED >&2
+        exit 1
+    fi
+    # Check if stdin is a piped file path rather than raw image bytes
+    if [[ "$(wc -c < "$TMP_FILE")" -le 4096 ]]; then
+        IFS= read -r candidate < "$TMP_FILE"
+        candidate="${candidate%$'\r'}"
+        if [[ -n "$candidate" && -f "$candidate" && -r "$candidate" ]]; then
+            input_target="$candidate"
+        fi
+    fi
+    [[ -n "$input_target" ]] || input_target="$TMP_FILE"
+else
+    usage >&2
+    exit 1
+fi
+# <=======================================================>
+#  Run Tesseract OCR and print trimmed text to stdout
+# <=======================================================>
+text="$(tesseract "$input_target" stdout -l "$OCR_LANGS" 2>/dev/null)" || exit 1
+text="${text#"${text%%[![:space:]]*}"}"
+text="${text%"${text##*[![:space:]]}"}"
+[[ -n "$text" ]] && printf '%s\n' "$text"
+exit 0
+# <=======================================================>
