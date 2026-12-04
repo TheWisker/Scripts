@@ -31,7 +31,9 @@
 #  - declare -a extra -> Entries added will be appended as command arguments
 #  - declare -A SKIP -> Service entries set to 1 will be skipped and not stopped
 #  - declare -a SERVICES -> Service entries added may be stopped if not skipped
-#  - NOVARS -> If declared no DXVK/PROTON variables will be set
+#  - GAMESCOPE=1 -> Wrap game in gamescope (using GAMESCOPE_ARGS) with --mangoapp
+#  - declare -a GAMESCOPE_ARGS -> Custom flags passed to gamescope
+#  - NOVARS -> If declared no RADV/Mesa/Proton/DXVK variables will be set
 # <==============================================================================>
 #  [Imports] Input/Output & Utils:
 # <==============================================================================>
@@ -58,13 +60,22 @@ declare -A SKIP=()
 # <==============================================================================>
 #  Services to consider stopping if not skipped
 # <==============================================================================>
-SERVICES=(light-locker syncthing dropbox thunar)
+SERVICES=(syncthing)
+# <==============================================================================>
+#  Gamescope defaults (opt-in per game via ~/.config/gamespark)
+# <==============================================================================>
+GAMESCOPE="${GAMESCOPE:-0}"
+GAMESCOPE_ARGS=(-f -W 1920 -H 1080)
+# <==============================================================================>
+#  Lockfile used to prevent scheduled maintenance services from starting mid-game
+# <==============================================================================>
+LOCKFILE="/dev/shm/gamespark.active"
 # <==============================================================================>
 #  [Sequential] Gamespark:
 # <==============================================================================>
 #  Check dependencies
 # <==============================================================================>
-check_packages "gamemoderun:gamemode" "mangohud" "xset:xorg-xset" "systemd-inhibit:systemd"
+check_packages "gamemoderun:gamemode" "mangohud" "gamescope" "systemd-inhibit:systemd"
 # <==============================================================================>
 #  Abort if script is run as root
 # <==============================================================================>
@@ -109,32 +120,25 @@ mkdir -p "$(dirname "$AUDITPATH")"
 #  Function to restore state
 # <==============================================================================>
 restore() {
+    local rc=$?
+    rm -f "$LOCKFILE"
     # <==============================================================================>
     #  Notify of halt
     # <==============================================================================>
-    notify "Game Launcher" "input-gaming" "Stopping ${game}..." "Reenabling services, compositor and sleep/idle modes"
+    notify "Game Launcher" "input-gaming" "Stopping ${game}..." "Reenabling services and sleep/idle modes"
     # <==============================================================================>
     #  Log game stop
     # <==============================================================================>
-    echo "[$(date '+%Y-%m-%d %H:%M:%S')] <${game}>: HALTED" >> "$AUDITPATH"
-    # <==============================================================================>
-    #  Reenable power management
-    # <==============================================================================>
-    xset s on +dpms s blank
-    # <==============================================================================>
-    #  Reenable compositor
-    # <==============================================================================>
-    if [[ ${STATE[picom]} == 1 ]]; then
-        picom &
-    fi
+    echo "[$(date '+%Y-%m-%d %H:%M:%S')] <${game}>: HALTED (rc=${rc})" >> "$AUDITPATH"
     # <==============================================================================>
     #  Reenable services
     # <==============================================================================>
     for svc in "${SERVICES[@]}"; do
         if [[ ${STATE[$svc]} == 1 ]]; then
-            systemctl --user start --no-block $svc || true
+            systemctl --user start --no-block "$svc" || true
         fi
     done
+    return "$rc"
 }
 # <==============================================================================>
 #  Trap signals to ensure restore runs
@@ -143,34 +147,26 @@ trap restore EXIT INT TERM
 # <==============================================================================>
 #  Notify of launch
 # <==============================================================================>
-notify "Game Launcher" "input-gaming" "Launching ${game}..." "Disabling services, compositor and sleep/idle modes"
+notify "Game Launcher" "input-gaming" "Launching ${game}..." "Disabling services and sleep/idle modes"
 # <==============================================================================>
-#  Set correct environment variables
+#  Set performance environment variables for RX 9070 / Zen 5 / ntsync
 # <==============================================================================>
 if [[ -z "$NOVARS" ]]; then
-    export DXVK_ASYNC=1
-    export PROTON_USE_DXVK=1 # Forces use of DXVK
-    export DXVK_FRAME_RATE=60
+    export AMD_VULKAN_ICD=RADV
+    export mesa_glthread=true
+    export PROTON_USE_NTSYNC=1
     export DXVK_LOG_LEVEL="warn"
-    export DXVK_CONFIG_FILE="/etc/dxvk.conf"
 fi
 # <==============================================================================>
-#  Disable power management
+#  Signal active gaming session
 # <==============================================================================>
-xset s off -dpms s noblank
-# <==============================================================================>
-#  Disable compositor
-# <==============================================================================>
-if pgrep -x picom > /dev/null; then
-    pkill picom
-    STATE[picom]=1
-fi
+: > "$LOCKFILE"
 # <==============================================================================>
 #  Disable services
 # <==============================================================================>
 for svc in "${SERVICES[@]}"; do
-    if [[ "${SKIP[$svc]}" != 1 ]] && systemctl --quiet --user is-active $svc; then
-        systemctl --user stop $svc || true
+    if [[ "${SKIP[$svc]}" != 1 ]] && systemctl --quiet --user is-active "$svc"; then
+        systemctl --user stop "$svc" || true
         STATE[$svc]=1
     fi
 done
@@ -181,10 +177,19 @@ echo "[$(date '+%Y-%m-%d %H:%M:%S')] <${game}>: STARTED" >> "$AUDITPATH"
 # <==============================================================================>
 #  Run game
 # <==============================================================================>
-systemd-inhibit \
---mode=block \
---who="Game Process" \
---why="Gaming Session" \
---what=idle:sleep \
-gamemoderun mangohud "${cmd[@]}" # --what=shutdown -> Not interested
+if [[ "$GAMESCOPE" == 1 ]]; then
+    systemd-inhibit \
+        --mode=block \
+        --who="Game Process" \
+        --why="Gaming Session" \
+        --what=idle:sleep \
+        gamemoderun gamescope "${GAMESCOPE_ARGS[@]}" --mangoapp -- "${cmd[@]}"
+else
+    systemd-inhibit \
+        --mode=block \
+        --who="Game Process" \
+        --why="Gaming Session" \
+        --what=idle:sleep \
+        gamemoderun mangohud "${cmd[@]}"
+fi
 # <==============================================================================>
