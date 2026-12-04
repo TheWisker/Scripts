@@ -28,7 +28,7 @@ TITLE="
 ██║ ╚████║╚██████╔╝ ╚████╔╝ ██║  ██║╚██████╗██║  ██║███████║   ██║
 ╚═╝  ╚═══╝ ╚═════╝   ╚═══╝  ╚═╝  ╚═╝ ╚═════╝╚═╝  ╚═╝╚══════╝   ╚═╝"
 # <=======================================================================>
-export LOCALHOST="$(hostname)"
+export LOCALHOST="$(uname -n)"
 # <=======================================================================>
 export BASE_DIR="${HOME}/.novacast"; BASE_DIR="${NOVACAST_DIR:-$BASE_DIR}"
 export LOCAL_DIR="${BASE_DIR}/${LOCALHOST}"
@@ -353,7 +353,7 @@ render_banner() {
 output_cmd () {
     local cmd="$(pretty_cmd "$1")" path="$2"
     # Print shell style command details
-    output "╭─$(whoami)" PURPLE ! !; output '@' OFF ! !; output "$(hostname)" BLUE ! !; output ' in ' OFF ! !; output "$path" YELLOW !;
+    output "╭─$(whoami)" PURPLE ! !; output '@' OFF ! !; output "$(uname -n)" BLUE ! !; output ' in ' OFF ! !; output "$path" YELLOW !;
     output "╰─λ " PURPLE ! !; output "${cmd//$'\n'/'; '}" WHITE !;
 }
 # <=======================================================================>
@@ -1090,7 +1090,7 @@ sub_ping() {
     # Cast the command to the selected target hosts
     local cmd="$(cat <<- EOF
 		export NOVACAST_RICOCHET_ID=${id}
-		$(dirname "${BASH_SOURCE[0]}")/novacast -h ${LOCALHOST} run "echo -e \\"${cb}Ping to <${cc}\$(hostname)${cb}> successful: ${cy}\$(( \$(date +%s%3N) - ${stime} ))ms ⇈  ${cp}\\\$(( \\\$(date +%s%3N) - ${stime} ))ms ⇊ ${coff}\\""
+		$(dirname "${BASH_SOURCE[0]}")/novacast -h ${LOCALHOST} run "echo -e \\"${cb}Ping to <${cc}\$(uname -n)${cb}> successful: ${cy}\$(( \$(date +%s%3N) - ${stime} ))ms ⇈  ${cp}\\\$(( \\\$(date +%s%3N) - ${stime} ))ms ⇊ ${coff}\\""
 		EOF
     )" type='cmd' id="$id"; cast_command
     await_response "$id" cmd

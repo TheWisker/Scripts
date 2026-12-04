@@ -150,7 +150,7 @@ git --git-dir="$GIT_DIR" --work-tree="$WORK_TREE" config core.excludesFile "$WHI
     echo 'Sentinel Host-based Intrusion Detection System (HIDS) execution summary.'
     echo 'This report aggregates cryptographic checksum mismatches, unauthorized binary drop-offs, and configuration drift.'
     echo ''
-    echo "- **Node**: \`$(hostname)\`"
+    echo "- **Node**: \`$(uname -n)\`"
     echo "- **Kernel**: \`$(uname -r)\`"
     echo "- **Date**: \`$(date '+%Y-%m-%d %H:%M:%S')\`"
     echo "- **Uptime**: \`$(uptime -p)\`"
