@@ -49,7 +49,7 @@ update_repo() {
         plog "Cloning..." CYAN
         mkdir -p "$(dirname "$path")"
         local clone_args=()
-        [[ "$shallow" == "1" ]] && clone_args=(--depth=1 --single-branch)
+        [[ "$shallow" == "1" ]] && clone_args=(--depth=1 --single-branch --no-tags)
         if output=$("${git_prefix[@]}" git clone "${clone_args[@]}" "$url" "$path" 2>&1); then
             pevent "[CLONED] '${name}' cloned successfully." GREEN
         else
@@ -63,9 +63,11 @@ update_repo() {
         plog "Pulling..." CYAN
 
         if [[ "$shallow" == "1" ]]; then
-            local old_head new_head
+            local old_head new_head tags
             old_head=$("${git_prefix[@]}" git -C "$path" rev-parse HEAD 2>/dev/null)
-            if output=$("${git_prefix[@]}" git -C "$path" fetch --depth=1 origin 2>&1 &&
+            tags=$("${git_prefix[@]}" git -C "$path" tag -l 2>/dev/null)
+            [[ -n "$tags" ]] && "${git_prefix[@]}" git -C "$path" tag -d $tags >/dev/null 2>&1
+            if output=$("${git_prefix[@]}" git -C "$path" fetch --depth=1 --prune --no-tags origin 2>&1 &&
                 "${git_prefix[@]}" git -C "$path" reset --hard FETCH_HEAD 2>&1 &&
                 "${git_prefix[@]}" git -C "$path" reflog expire --expire=all --all 2>&1 &&
                 "${git_prefix[@]}" git -C "$path" gc --prune=now --quiet 2>&1); then
