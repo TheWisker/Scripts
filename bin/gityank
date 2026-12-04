@@ -70,13 +70,26 @@ update_repo() {
             remote_head=$("${git_prefix[@]}" git -C "$path" ls-remote origin HEAD 2>/dev/null | awk 'NR==1{print $1}')
             if [[ -n "$remote_head" && "$remote_head" == "$old_head" && "$commit_count" == "1" && -z "$tags" ]]; then
                 pevent "[OK] '${name}' is up to date." GREEN
+            elif [[ -n "$remote_head" && "$remote_head" == "$old_head" ]]; then
+                [[ -n "$tags" ]] && "${git_prefix[@]}" git -C "$path" tag -d $tags >/dev/null 2>&1
+                if output=$("${git_prefix[@]}" bash -c 'printf "%s\n" "$1" > "$2"' _ "$old_head" "$path/.git/shallow" 2>&1 &&
+                    "${git_prefix[@]}" git -C "$path" reflog expire --expire=all --all 2>&1 &&
+                    "${git_prefix[@]}" git -C "$path" -c pack.window=0 gc --prune=now --quiet 2>&1); then
+                    pevent "[OK] '${name}' is up to date." GREEN
+                else
+                    pevent "[FAIL] '${name}' failed to prune!" RED
+                    plog "Failed!" RED
+                    worker_cleanup
+                    return 1
+                fi
             else
                 [[ -n "$tags" ]] && "${git_prefix[@]}" git -C "$path" tag -d $tags >/dev/null 2>&1
                 if output=$("${git_prefix[@]}" git -C "$path" fetch --depth=1 --prune --no-tags origin 2>&1 &&
                     "${git_prefix[@]}" git -C "$path" reset --hard FETCH_HEAD 2>&1 &&
+                    new_head=$("${git_prefix[@]}" git -C "$path" rev-parse HEAD 2>/dev/null) &&
+                    "${git_prefix[@]}" bash -c 'printf "%s\n" "$1" > "$2"' _ "$new_head" "$path/.git/shallow" 2>&1 &&
                     "${git_prefix[@]}" git -C "$path" reflog expire --expire=all --all 2>&1 &&
-                    "${git_prefix[@]}" git -C "$path" gc --prune=now --quiet 2>&1); then
-                    new_head=$("${git_prefix[@]}" git -C "$path" rev-parse HEAD 2>/dev/null)
+                    "${git_prefix[@]}" git -C "$path" -c pack.window=0 gc --prune=now --quiet 2>&1); then
                     if [[ -n "$old_head" && "$old_head" == "$new_head" ]]; then
                         pevent "[OK] '${name}' is up to date." GREEN
                     else
@@ -115,11 +128,11 @@ update_repo() {
     fi
 
     if [[ -n "$dmask" ]]; then
-        find "$path" -type d -exec chmod "$dmask" {} \;
+        find "$path" -type d -exec chmod "$dmask" {} +
     fi
 
     if [[ -n "$fmask" ]]; then
-        find "$path" -type f -exec chmod "$fmask" {} \;
+        find "$path" -type f -exec chmod "$fmask" {} +
     fi
 
     # Run Hooks
