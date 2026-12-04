@@ -63,25 +63,31 @@ update_repo() {
         plog "Pulling..." CYAN
 
         if [[ "$shallow" == "1" ]]; then
-            local old_head new_head tags
+            local old_head new_head remote_head commit_count tags
             old_head=$("${git_prefix[@]}" git -C "$path" rev-parse HEAD 2>/dev/null)
+            commit_count=$("${git_prefix[@]}" git -C "$path" rev-list --count HEAD 2>/dev/null)
             tags=$("${git_prefix[@]}" git -C "$path" tag -l 2>/dev/null)
-            [[ -n "$tags" ]] && "${git_prefix[@]}" git -C "$path" tag -d $tags >/dev/null 2>&1
-            if output=$("${git_prefix[@]}" git -C "$path" fetch --depth=1 --prune --no-tags origin 2>&1 &&
-                "${git_prefix[@]}" git -C "$path" reset --hard FETCH_HEAD 2>&1 &&
-                "${git_prefix[@]}" git -C "$path" reflog expire --expire=all --all 2>&1 &&
-                "${git_prefix[@]}" git -C "$path" gc --prune=now --quiet 2>&1); then
-                new_head=$("${git_prefix[@]}" git -C "$path" rev-parse HEAD 2>/dev/null)
-                if [[ -n "$old_head" && "$old_head" == "$new_head" ]]; then
-                    pevent "[OK] '${name}' is up to date." GREEN
-                else
-                    pevent "[UPDATED] '${name}' pulled changes." GREEN
-                fi
+            remote_head=$("${git_prefix[@]}" git -C "$path" ls-remote origin HEAD 2>/dev/null | awk 'NR==1{print $1}')
+            if [[ -n "$remote_head" && "$remote_head" == "$old_head" && "$commit_count" == "1" && -z "$tags" ]]; then
+                pevent "[OK] '${name}' is up to date." GREEN
             else
-                pevent "[FAIL] '${name}' failed to update!" RED
-                plog "Failed!" RED
-                worker_cleanup
-                return 1
+                [[ -n "$tags" ]] && "${git_prefix[@]}" git -C "$path" tag -d $tags >/dev/null 2>&1
+                if output=$("${git_prefix[@]}" git -C "$path" fetch --depth=1 --prune --no-tags origin 2>&1 &&
+                    "${git_prefix[@]}" git -C "$path" reset --hard FETCH_HEAD 2>&1 &&
+                    "${git_prefix[@]}" git -C "$path" reflog expire --expire=all --all 2>&1 &&
+                    "${git_prefix[@]}" git -C "$path" gc --prune=now --quiet 2>&1); then
+                    new_head=$("${git_prefix[@]}" git -C "$path" rev-parse HEAD 2>/dev/null)
+                    if [[ -n "$old_head" && "$old_head" == "$new_head" ]]; then
+                        pevent "[OK] '${name}' is up to date." GREEN
+                    else
+                        pevent "[UPDATED] '${name}' pulled changes." GREEN
+                    fi
+                else
+                    pevent "[FAIL] '${name}' failed to update!" RED
+                    plog "Failed!" RED
+                    worker_cleanup
+                    return 1
+                fi
             fi
         # Perform Git Pull
         elif output=$("${git_prefix[@]}" git -C "$path" pull 2>&1); then
