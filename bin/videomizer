@@ -11,7 +11,7 @@
 # <=============================================================================>
 #                              @Author: TheWisker
 # <=============================================================================>
-#             Batch video converter using NVIDIA NVENC (HEVC 10-bit)
+#             Batch video converter using AMD VA-API (AV1 10-bit)
 # <=============================================================================>
 #  > Conversion errors logged to /tmp/videomizer.log
 # <=============================================================================>
@@ -25,7 +25,7 @@ source "$(dirname "${BASH_SOURCE[0]}")/../lib/parallel"
 # <=============================================================================>
 #  Number of parallel jobs
 # <=============================================================================>
-export PARALLEL_JOBS="${VIDEOMIZER_JOBS:-2}"
+export PARALLEL_JOBS="${VIDEOMIZER_JOBS:-4}"
 # <=============================================================================>
 #  Video Options (HEVC NVENC 10-bit)
 # <=============================================================================>
@@ -44,14 +44,14 @@ export PARALLEL_JOBS="${VIDEOMIZER_JOBS:-2}"
 #  > -pix_fmt cuda: Keep frames in VRAM to prevent expensive copying to RAM
 #  > -profile:v main10: Force 10-bit encoding profile (Prevents banding)
 # <=============================================================================>
-export VIDEO_OPTS="-c:v hevc_nvenc -rc vbr -cq 23 -preset p7 -tune hq -multipass fullres -bf 4 -b_ref_mode middle -g 240 -spatial-aq 1 -temporal-aq 1 -rc-lookahead 32 -vf scale_cuda=w='2*floor(iw/2)':h='2*floor(ih/2)':format=p010 -pix_fmt cuda -profile:v main10"
+export VIDEO_OPTS="-c:v av1_vaapi -rc_mode QVBR -global_quality 115 -b_depth 4 -async_depth 4 -g 240 -vf scale_vaapi=w='2*floor(iw/2)':h='2*floor(ih/2)':format=p010 -profile:v main"
 # <=============================================================================>
 #  Hardware Acceleration Options (CUDA)
 # <=============================================================================>
 #  > -hwaccel cuda: Decode video using the GPU
 #  > -hwaccel_output_format cuda: Keep decoded frames in VRAM
 # <=============================================================================>
-export HW_OPTS="-hwaccel cuda -hwaccel_output_format cuda "
+export HW_OPTS="-hwaccel vaapi -hwaccel_device /dev/dri/renderD128 -hwaccel_output_format vaapi "
 # <=============================================================================>
 #  Audio Options
 # <=============================================================================>
@@ -91,8 +91,8 @@ convert_video() {
     source "${SCRIPT_DIR}/../lib/parallel"
     local file="$1" in_dir="$2" out_dir="$3"
     local cq="$4" code v_codec v_pix_fmt
-    # Override CQ in VIDEO_OPTS and set HW_OPTS for possible changes
-    local local_video_opts="${VIDEO_OPTS/-cq 23/-cq $cq}"
+    # Override quality in VIDEO_OPTS and set HW_OPTS for possible changes
+    local local_video_opts="${VIDEO_OPTS/-global_quality 115/-global_quality $cq}"
     local local_hw_opts="$HW_OPTS"
     # Get filename
     local filename="$(basename "$file")"
@@ -121,13 +121,13 @@ convert_video() {
     pevent "[START] ${filename} Conversion (CQ: $cq)" BLUE
     # Get codec and pixel format of file
     IFS=, read -r v_codec v_pix_fmt <<< "$(ffprobe -v error -select_streams v:0 -show_entries stream=codec_name,pix_fmt -of csv=p=0 "$file")"
-    # Check if we are on the case my GTX 1650 cant handle
+    # Check if we are on H.264 10-bit (Hi10P, unsupported by GPU HW decode)
     if [[ "$v_codec" == "h264" && "$v_pix_fmt" == "yuv420p10le" ]]; then
-        pevent "[WARNING] Detected H.264 10-bit. Using CPU for decoding as GTX 1650 cant decode this format." YELLOW
-        # Disable HW decoding (unsupported on GTX 1650 for Hi10P) but initialize the CUDA device so filters can still use the GPU
-        local_hw_opts="${local_hw_opts/-hwaccel cuda -hwaccel_output_format cuda/-init_hw_device cuda=cuda:0 -filter_hw_device cuda}"
-        # Inject 'hwupload' into the filter chain to transfer the CPU-decoded frames from System RAM to GPU VRAM for processing
-        local_video_opts="${local_video_opts/scale_cuda=/hwupload,scale_cuda=}"
+        pevent "[WARNING] Detected H.264 10-bit. Using CPU for decoding (Hi10P unsupported in HW)." YELLOW
+        # Disable HW decoding but initialize VA-API device so filters/encoder can still use the GPU
+        local_hw_opts="${local_hw_opts/-hwaccel vaapi -hwaccel_device \/dev\/dri\/renderD128 -hwaccel_output_format vaapi/-init_hw_device vaapi=va:\/dev\/dri\/renderD128 -filter_hw_device va}"
+        # Upload CPU-decoded frames to VA-API VRAM before scale_vaapi
+        local_video_opts="${local_video_opts/scale_vaapi=/format=p010,hwupload,scale_vaapi=}"
     fi
     # Set pipefail
     # Critical as to fail when ffmpeg fails even if while after doesnt fail
@@ -166,11 +166,11 @@ check_video() {
     pevent "[START] Verifying integrity of ${filename}..." BLUE
     # Get codec and pixel format of file
     IFS=, read -r v_codec v_pix_fmt <<< "$(ffprobe -v error -select_streams v:0 -show_entries stream=codec_name,pix_fmt -of csv=p=0 "$file")"
-    # Check if we are on the case my GTX 1650 cant handle
+    # Check if we are on H.264 10-bit (Hi10P, unsupported by GPU HW decode)
     if [[ "$v_codec" == "h264" && "$v_pix_fmt" == "yuv420p10le" ]]; then
-        pevent "[WARNING] Detected H.264 10-bit. Using CPU for decoding as GTX 1650 cant decode this format." YELLOW
-        # Disable HW decoding (unsupported on GTX 1650 for Hi10P) but initialize the CUDA device so filters can still use the GPU
-        local_hw_opts="${local_hw_opts/-hwaccel cuda -hwaccel_output_format cuda/-init_hw_device cuda=cuda:0 -filter_hw_device cuda}"
+        pevent "[WARNING] Detected H.264 10-bit. Using CPU for decoding (Hi10P unsupported in HW)." YELLOW
+        # Disable HW decoding but initialize VA-API device
+        local_hw_opts="${local_hw_opts/-hwaccel vaapi -hwaccel_device \/dev\/dri\/renderD128 -hwaccel_output_format vaapi/-init_hw_device vaapi=va:\/dev\/dri\/renderD128 -filter_hw_device va}"
     fi
     # Set pipefail
     # Critical as to fail when ffmpeg fails even if while after doesnt fail
@@ -231,9 +231,9 @@ process_stats() {
         output "< ${filename}: Lost $(numfmt --to=iec --suffix=B --format="%.2f" $lost) (Original: $(numfmt --to=iec --suffix=B $size_orig) -> New: $(numfmt --to=iec --suffix=B $size_new))" YELLOW !
         # Calculate grow percentage
         local percent_grow=$(( (lost * 100) / size_orig ))
-        # Suggest new CQ
-        local suggest_cq=$(( CQ + (percent_grow / 10) + 1 ))
-        if (( suggest_cq > 32 )); then suggest_cq=32; fi
+        # Suggest new quality (AV1 0-255 scale)
+        local suggest_cq=$(( CQ + (percent_grow / 5) + 5 ))
+        if (( suggest_cq > 180 )); then suggest_cq=180; fi
         output "\t[SUGGESTION] File grew by ${percent_grow}%. Try again with CQ ${suggest_cq}." YELLOW !
         SUGGESTIONS["$file"]=$suggest_cq
         SUGGESTIONS_EXIST=1
@@ -270,7 +270,7 @@ if [[ "$1" == "--"* ]]; then
 				*[FLAG]   -> Operation mode flag (--verify | --convert). Default: --convert.
 				*[INPUT]  -> Input directory or file. Default: current dir.
 				*[OUTPUT] -> Output directory name. Default: 'out'.
-				*[CQ]     -> Quality (0-51). Default: 23.
+				*[CQ]     -> Quality (0-255). Default: 115.
 				*[EXT]    -> Output extension. Default: mkv.
 				EOF
             )" CYAN
@@ -308,15 +308,15 @@ OUT_DIR="${IN_DIR}/${2:-out}"
 # <=============================================================================>
 #  Get CQ and Validate It
 # <=============================================================================>
-CQ="${3:-23}"
+CQ="${3:-115}"
 # <=============================================================================>
 if ! [[ "$CQ" =~ ^[0-9]+$ ]]; then
     output "CQ '$CQ' is not a valid integer number!" RED
     _exit 1
 fi
 # <=============================================================================>
-if (( CQ < 0 || CQ > 51 )); then
-    output "CQ '$CQ' is out of range! Valid range for NVENC is 0-51." RED
+if (( CQ < 0 || CQ > 255 )); then
+    output "CQ '$CQ' is out of range! Valid range for AV1 VA-API is 0-255." RED
     _exit 1
 fi
 # <=============================================================================>
