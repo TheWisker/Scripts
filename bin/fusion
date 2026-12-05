@@ -118,7 +118,7 @@ ensure_builder_env() {
 ud_packages() {
     if command -v paru &>/dev/null; then
         ensure_builder_env || { STATUS_MAP["Packages"]="FAILED"; return 1; }
-        exec_update "Packages" "sudo -H -u builder paru -Syu --noconfirm --chrootflags '-d /tmp/fusion/.gnupg:/build/.gnupg'"
+        exec_update "Packages" "cd /tmp/fusion && sudo -H -u builder paru -Syu --noconfirm --chrootflags '-d /tmp/fusion/.gnupg:/build/.gnupg'"
     else
         exec_update "Packages" "sudo pacman -Syu --noconfirm"
     fi
@@ -274,7 +274,7 @@ case "$1" in
         # Check we have connection
         check_network || _exit 1
         # Install specified packages
-        { start_spinner "[Packages] Installing packages"; ensure_builder_env && sudo -H -u builder paru -Sy --noconfirm --chrootflags '-d /tmp/fusion/.gnupg:/build/.gnupg' "${pkgs[@]}" || { output "[Packages] Failed to install packages!" RED; stop_spinner; _exit 1; }; stop_spinner; }
+        { start_spinner "[Packages] Installing packages"; ensure_builder_env && (cd /tmp/fusion && sudo -H -u builder paru -Sy --noconfirm --chrootflags '-d /tmp/fusion/.gnupg:/build/.gnupg' "${pkgs[@]}") || { output "[Packages] Failed to install packages!" RED; stop_spinner; _exit 1; }; stop_spinner; }
         output "[Packages] Installed packages successfully!" GREEN
     ;;
     *)

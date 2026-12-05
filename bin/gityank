@@ -237,7 +237,11 @@ monitor "$PID"
 # <==========================================================>
 #  Final Notification
 # <==========================================================>
-notify "Gityank" "system-software-update" "Update Complete" "Processed ${count} repositories."
+if [[ "$MODE" == "system" ]]; then
+    global_notify "Gityank" "system-software-update" "Update Complete" "Processed ${count} repositories."
+else
+    notify "Gityank" "system-software-update" "Update Complete" "Processed ${count} repositories."
+fi
 # <==========================================================>
 _exit 0
 # <==========================================================>
