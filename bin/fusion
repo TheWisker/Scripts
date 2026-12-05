@@ -102,7 +102,11 @@ ud_archkeyring() {
 #  Ensure builder runtime directory & signing key
 # <=================================================>
 ensure_builder_env() {
-    sudo install -d -o builder -g builder -m 755 /tmp/fusion || return 1
+    sudo install -d -o builder -g builder -m 755 /tmp/fusion /tmp/fusion/nucleus || return 1
+    if ! mountpoint -q /tmp/fusion/nucleus; then
+        sudo rm -rf /tmp/fusion/nucleus/*
+        sudo mount -t tmpfs -o "rw,nodev,suid,size=50%,mode=755,uid=$(id -u builder),gid=$(id -g builder)" tmpfs /tmp/fusion/nucleus || return 1
+    fi
     sudo install -d -o builder -g builder -m 700 /tmp/fusion/.gnupg || return 1
     if [[ -r /var/local/fusion/keys/stellarch.sec.asc ]]; then
         sudo -H -u builder gpg --batch --import < /var/local/fusion/keys/stellarch.sec.asc &>/dev/null || return 1
