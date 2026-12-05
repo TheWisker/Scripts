@@ -32,6 +32,7 @@
 #  - declare -A SKIP -> Service entries set to 1 will be skipped and not stopped
 #  - declare -a SERVICES -> Service entries added may be stopped if not skipped
 #  - GAMESCOPE=1 -> Wrap game in gamescope (using GAMESCOPE_ARGS) with --mangoapp
+#  - GAMESCOPE_W / GAMESCOPE_H -> Override nested game width/height (default: display res)
 #  - declare -a GAMESCOPE_ARGS -> Custom flags passed to gamescope
 #  - NOVARS -> If declared no RADV/Mesa/Proton/DXVK variables will be set
 # <==============================================================================>
@@ -65,7 +66,15 @@ SERVICES=(syncthing)
 #  Gamescope defaults (opt-in per game via ~/.config/gamespark)
 # <==============================================================================>
 GAMESCOPE="${GAMESCOPE:-0}"
-GAMESCOPE_ARGS=(-f -W 1920 -H 1080)
+read -r DISP_W DISP_H < <(
+    hyprctl monitors -j 2>/dev/null \
+        | jq -r '(map(select(.focused)) + .)[0] | "\(.width) \(.height)"' 2>/dev/null
+)
+[[ "$DISP_W" =~ ^[0-9]+$ ]] || DISP_W=1920
+[[ "$DISP_H" =~ ^[0-9]+$ ]] || DISP_H=1080
+GAMESCOPE_W="${GAMESCOPE_W:-$DISP_W}"
+GAMESCOPE_H="${GAMESCOPE_H:-$DISP_H}"
+GAMESCOPE_ARGS=()
 # <==============================================================================>
 #  Lockfile used to prevent scheduled maintenance services from starting mid-game
 # <==============================================================================>
@@ -99,6 +108,9 @@ if [[ -f "$CONFPATH" && -n "$game" ]]; then
     if grep -q "<#> ${game}" "$CONFPATH"; then
         eval "$(sed -n '/^<#> '"${game}"'/,/^<#>/{//!p}' "$CONFPATH")"
     fi
+fi
+if [[ ${#GAMESCOPE_ARGS[@]} -eq 0 ]]; then
+    GAMESCOPE_ARGS=(-f -w "$GAMESCOPE_W" -h "$GAMESCOPE_H" -W "$DISP_W" -H "$DISP_H")
 fi
 # <==============================================================================>
 #  Get game run command properly
