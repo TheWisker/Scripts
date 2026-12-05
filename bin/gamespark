@@ -31,7 +31,7 @@
 #  - declare -a extra -> Entries added will be appended as command arguments
 #  - declare -A SKIP -> Service entries set to 1 will be skipped and not stopped
 #  - declare -a SERVICES -> Service entries added may be stopped if not skipped
-#  - GAMESCOPE=1 -> Wrap game in gamescope (using GAMESCOPE_ARGS) with --mangoapp
+#  - GAMESCOPE=1 -> Wrap game in gamescope (using GAMESCOPE_ARGS) with mangohud
 #  - GAMESCOPE_W / GAMESCOPE_H -> Override nested game width/height (default: display res)
 #  - declare -a GAMESCOPE_ARGS -> Custom flags passed to gamescope
 #  - NOVARS -> If declared no RADV/Mesa/Proton/DXVK variables will be set
@@ -222,7 +222,7 @@ if [[ "$GAMESCOPE" == 1 ]]; then
         --who="Game Process" \
         --why="Gaming Session" \
         --what=idle:sleep \
-        gamemoderun gamescope "${GAMESCOPE_ARGS[@]}" --mangoapp -- "${cmd[@]}" &
+        gamemoderun gamescope "${GAMESCOPE_ARGS[@]}" -- mangohud "${cmd[@]}" &
 else
     systemd-inhibit \
         --mode=block \
