@@ -63,9 +63,9 @@ declare -A SKIP=()
 # <==============================================================================>
 SERVICES=(syncthing)
 # <==============================================================================>
-#  Gamescope defaults (opt-in per game via ~/.config/gamespark)
+#  Gamescope defaults (opt-out per game via ~/.config/gamespark)
 # <==============================================================================>
-GAMESCOPE="${GAMESCOPE:-0}"
+GAMESCOPE="${GAMESCOPE:-1}"
 read -r DISP_W DISP_H < <(
     hyprctl monitors -j 2>/dev/null \
         | jq -r '(map(select(.focused)) + .)[0] | "\(.width) \(.height)"' 2>/dev/null
