@@ -102,11 +102,11 @@ exec_update() {
     if (( code == 0 )); then
         echo "SUCCESS" > "$stat_file"
         [[ -f "$log_file" ]] && analyze_log "$name" "$log_file"
-        output "[${name}] Update completed successfully!" GREEN
+        [[ "${FUSION_PARALLEL:-0}" -eq 1 ]] || output "[${name}] Update completed successfully!" GREEN
     else
         echo "FAILED" > "$stat_file"
         [[ -f "$log_file" ]] && analyze_log "$name" "$log_file"
-        output "[${name}] Update failed!" RED
+        [[ "${FUSION_PARALLEL:-0}" -eq 1 ]] || output "[${name}] Update failed!" RED
     fi
 }
 # <=================================================>
@@ -336,6 +336,7 @@ case "$1" in
             print_report
         else
             # Parallel full update
+            FUSION_PARALLEL=1
             pids=()
             start_spinner "[Fusion] Running updates in parallel"
             ud_clamav & pids+=($!)
@@ -346,6 +347,7 @@ case "$1" in
             ud_gh & pids+=($!)
             wait "${pids[@]}"
             stop_spinner
+            FUSION_PARALLEL=0
 
             # Show results
             print_report
