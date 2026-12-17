@@ -348,6 +348,11 @@ case "$1" in
             wait "${pids[@]}"
             stop_spinner
             FUSION_PARALLEL=0
+            for name in "ClamAV" "GitYank-User" "GitYank-System" "Packages" "Flatpak" "Snap" "GH-Extensions"; do
+                stat="$(cat "${FUSION_STATE}/${name}.status" 2>/dev/null)"
+                [[ "$stat" == "SUCCESS" ]] && output "[${name}] Update completed successfully!" GREEN
+                [[ "$stat" == "FAILED" ]] && output "[${name}] Update failed!" RED
+            done
 
             # Show results
             print_report
