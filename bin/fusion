@@ -15,9 +15,12 @@
 # <=================================================>
 #  > Relies on Gityank, Pacman and Paru
 # <=================================================>
-#  [Variables] Logfile & State:
+#  [Variables] Logfile, Lock & State:
 # <=================================================>
 LOGFILE="/var/log/fusion/$(date +'%Y%m%d_%H%M%S').log"
+LOCKFILE="/tmp/fusion.lock"
+FUSION_STATE="$(mktemp -d /tmp/fusion_state.XXXXXX)"
+NO_SNAP_HOOKS="${FUSION_STATE}/no-snap-hooks"
 # <=================================================>
 declare -A STATUS_MAP
 declare -A WARNING_MAP
@@ -25,8 +28,9 @@ declare -A LOG_MAP
 # <=================================================>
 #  [Imports] Input/output & Utils:
 # <=================================================>
-source "$(dirname "${BASH_SOURCE[0]}")/../lib/inout"
-source "$(dirname "${BASH_SOURCE[0]}")/../lib/utils"
+LIB_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/../lib" && pwd)"
+source "${LIB_DIR}/inout"
+source "${LIB_DIR}/utils"
 # <=================================================>
 #  [Functional] Fusion:
 # <=================================================>
@@ -46,57 +50,117 @@ check_network() {
 analyze_log() {
     local name="$1"
     local logfile="$2"
-    local findings_file="/tmp/fusion_findings_${name}.log"
+    local findings_file="${FUSION_STATE}/${name}.findings"
+    local warn_file="${FUSION_STATE}/${name}.warns"
     # Grep for keywords with context
     if grep -inC 2 -E "error|fail|warning" "$logfile" > "$findings_file"; then
         # Count matches (approximate by blocks or lines)
-        local count=$(grep -c -E "error|fail|warning" "$logfile")
-        WARNING_MAP[$name]=$count
-        LOG_MAP[$name]="$findings_file"
+        grep -c -E "error|fail|warning" "$logfile" > "$warn_file"
     else
-        WARNING_MAP[$name]=0
+        rm -f "$findings_file"
+        echo 0 > "$warn_file"
     fi
 }
 # <=================================================>
-#  Execute update command with logging and analysis
+#  Record skipped target status
+# <=================================================>
+mark_skipped() {
+    local name="$1"
+    echo "SKIPPED" > "${FUSION_STATE}/${name}.status"
+    echo 0 > "${FUSION_STATE}/${name}.warns"
+}
+# <=================================================>
+#  Execute update command in kitty streaming from TTY
 # <=================================================>
 exec_update() {
     local name="$1"
     local cmd="$2"
-    local log_file="/tmp/fusion_${name}.log"
+    local fifo="${FUSION_STATE}/${name}.fifo"
+    local log_file="${FUSION_STATE}/${name}.log"
+    local exit_file="${FUSION_STATE}/${name}.exit"
+    local stat_file="${FUSION_STATE}/${name}.status"
+    local cmd_pid kitty_pid code=1
 
-    # Run command piping output to log
-    # We use pipefail to catch errors in the pipeline
-    if { start_spinner "[${name}] Updating"; run_external "Fusion [${name}]" "set -o pipefail; $cmd | tee '$log_file'" || { stop_spinner; return 1; }; stop_spinner; }; then
-        STATUS_MAP[$name]="SUCCESS"
-        analyze_log "$name" "$log_file"
+    mkfifo "$fifo"
+
+    # Launch unprivileged kitty window to display live output and smart-pause on failure
+    kitty --title "Fusion [${name}]" bash -c "source '${LIB_DIR}/utils'; source '${LIB_DIR}/inout'; cat '${fifo}' | tee '${log_file}'; while [[ ! -f '${exit_file}' ]]; do sleep 0.1; done; code=\$(cat '${exit_file}'); if (( code != 0 )); then echo ''; output 'Command failed with exit code '\${code}'.' RED; pause; fi" &>/dev/null &
+    kitty_pid=$!
+
+    # Run command from fusion's authenticated TTY so sudo inherits ticket
+    (
+        eval "$cmd"
+        printf '%s\n' "$?" > "${exit_file}.tmp"
+        mv -f "${exit_file}.tmp" "$exit_file"
+    ) < /dev/null > "$fifo" 2>&1 &
+    cmd_pid=$!
+
+    wait "$cmd_pid"
+    wait "$kitty_pid" 2>/dev/null || true
+
+    [[ -f "$exit_file" ]] && code="$(cat "$exit_file")"
+    if (( code == 0 )); then
+        echo "SUCCESS" > "$stat_file"
+        [[ -f "$log_file" ]] && analyze_log "$name" "$log_file"
         output "[${name}] Update completed successfully!" GREEN
     else
-        STATUS_MAP[$name]="FAILED"
-        analyze_log "$name" "$log_file"
+        echo "FAILED" > "$stat_file"
+        [[ -f "$log_file" ]] && analyze_log "$name" "$log_file"
         output "[${name}] Update failed!" RED
     fi
+}
+# <=================================================>
+#  Load parallel task state files into report maps
+# <=================================================>
+collect_results() {
+    local stat_file name
+    for stat_file in "${FUSION_STATE}"/*.status; do
+        [[ -f "$stat_file" ]] || continue
+        name="$(basename "$stat_file" .status)"
+        STATUS_MAP[$name]="$(cat "$stat_file")"
+        WARNING_MAP[$name]="$(cat "${FUSION_STATE}/${name}.warns" 2>/dev/null || echo 0)"
+        if [[ -f "${FUSION_STATE}/${name}.findings" ]]; then
+            LOG_MAP[$name]="${FUSION_STATE}/${name}.findings"
+        fi
+    done
+}
+# <=================================================>
+#  Prepare hook override dir to skip btrbk snapshots
+# <=================================================>
+setup_no_snap_hooks() {
+    mkdir -p "$NO_SNAP_HOOKS"
+    ln -sf /dev/null "${NO_SNAP_HOOKS}/00-pre-snapshot.hook"
+    ln -sf /dev/null "${NO_SNAP_HOOKS}/99-post-snapshot.hook"
 }
 # <=================================================>
 #  Update ClamAv virus signature databases
 # <=================================================>
 ud_clamav() {
-    if ! command -v freshclam &>/dev/null; then STATUS_MAP["ClamAV"]="SKIPPED"; return 0; fi
+    if ! command -v freshclam &>/dev/null; then mark_skipped "ClamAV"; return 0; fi
     exec_update "ClamAV" "sudo freshclam --quiet"
 }
 # <=================================================>
 #  Update USER and SYSTEM git repositories
 # <=================================================>
 ud_gityank() {
-    # We treat these as separate tasks for better granularity
-    exec_update "GitYank-User" "gityank user"
-    exec_update "GitYank-System" "sudo gityank system"
+    if [[ "${1:-}" == "--parallel" ]]; then
+        local pids=()
+        exec_update "GitYank-User" "gityank user --noconfirm" &
+        pids+=($!)
+        exec_update "GitYank-System" "sudo gityank system --noconfirm" &
+        pids+=($!)
+        wait "${pids[@]}"
+    else
+        exec_update "GitYank-User" "gityank user --noconfirm"
+        exec_update "GitYank-System" "sudo gityank system --noconfirm"
+    fi
 }
 # <=================================================>
-#  Update Arch Linux keyring
+#  Update Arch Linux keyring (without btrbk snapshots)
 # <=================================================>
 ud_archkeyring() {
-    exec_update "ArchKeyring" "sudo pacman -Sy --noconfirm archlinux-keyring"
+    setup_no_snap_hooks
+    exec_update "ArchKeyring" "sudo pacman --hookdir '${NO_SNAP_HOOKS}' -Sy --noconfirm archlinux-keyring"
 }
 # <=================================================>
 #  Ensure builder runtime directory & signing key
@@ -113,34 +177,44 @@ ensure_builder_env() {
     fi
 }
 # <=================================================>
-#  Update system packages using paru
+#  Update Arch keyring then system packages sequentially
 # <=================================================>
 ud_packages() {
+    setup_no_snap_hooks
     if command -v paru &>/dev/null; then
-        ensure_builder_env || { STATUS_MAP["Packages"]="FAILED"; return 1; }
-        exec_update "Packages" "cd /tmp/fusion && sudo -H -u builder paru -Syu --noconfirm --chrootflags '-d /tmp/fusion/.gnupg:/build/.gnupg'"
+        ensure_builder_env || { echo "FAILED" > "${FUSION_STATE}/Packages.status"; echo 0 > "${FUSION_STATE}/Packages.warns"; return 1; }
+        exec_update "Packages" "sudo pacman --hookdir '${NO_SNAP_HOOKS}' -Sy --noconfirm archlinux-keyring && (cd /tmp/fusion && sudo -H -u builder paru -Syu --noconfirm --chrootflags '-d /tmp/fusion/.gnupg:/build/.gnupg')"
     else
-        exec_update "Packages" "sudo pacman -Syu --noconfirm"
+        exec_update "Packages" "sudo pacman --hookdir '${NO_SNAP_HOOKS}' -Sy --noconfirm archlinux-keyring && sudo pacman -Syu --noconfirm"
     fi
 }
 # <=================================================>
 #  Update Flatpak packages
 # <=================================================>
 ud_flatpak() {
-    if ! command -v flatpak &>/dev/null; then STATUS_MAP["Flatpak"]="SKIPPED"; return 0; fi
+    if ! command -v flatpak &>/dev/null; then mark_skipped "Flatpak"; return 0; fi
     exec_update "Flatpak" "flatpak update -y"
 }
 # <=================================================>
 #  Update Snap packages
 # <=================================================>
 ud_snap() {
-    if ! command -v snap &>/dev/null; then STATUS_MAP["Snap"]="SKIPPED"; return 0; fi
+    if ! command -v snap &>/dev/null; then mark_skipped "Snap"; return 0; fi
     exec_update "Snap" "snap refresh"
+}
+# <=================================================>
+#  Update GitHub CLI extensions
+# <=================================================>
+ud_gh() {
+    if ! command -v gh &>/dev/null; then mark_skipped "GH-Extensions"; return 0; fi
+    exec_update "GH-Extensions" "gh extension upgrade --all"
 }
 # <=================================================>
 #  Print final report card
 # <=================================================>
 print_report() {
+    collect_results
+
     output "\n<=================================================>" PURPLE !
     output "               FUSION UPDATE REPORT" CYAN !
     output "<=================================================>" PURPLE !
@@ -148,7 +222,7 @@ print_report() {
     local success_count=0
     local fail_count=0
 
-    for name in "ClamAV" "GitYank-User" "GitYank-System" "ArchKeyring" "Packages" "Flatpak" "Snap"; do
+    for name in "ClamAV" "GitYank-User" "GitYank-System" "ArchKeyring" "Packages" "Flatpak" "Snap" "GH-Extensions"; do
         # Get status
         local stat="${STATUS_MAP[$name]}"
         # Skip if not set (e.g. if run individually)
@@ -193,7 +267,7 @@ print_report() {
         input opt "Issues were detected. Review findings? [Y/n] " BLUE !
         if [[ "${opt,,}" != "n" ]]; then
             # Aggregate findings
-            local review_file="/tmp/fusion_review.log"
+            local review_file="${FUSION_STATE}/fusion_review.log"
             echo "--- FUSION UPDATE REVIEW ---" > "$review_file"
             for name in "${!LOG_MAP[@]}"; do
                 if [ ${WARNING_MAP[$name]:-0} -gt 0 ]; then
@@ -209,12 +283,20 @@ print_report() {
 # <=================================================>
 #  [Sequential] Fusion:
 # <=================================================>
+#  Acquire exclusive lock to prevent concurrent runs
+# <=================================================>
+exec 9>"$LOCKFILE"
+if ! flock -n 9; then
+    output "Another fusion instance is already running!" RED !
+    rm -rf "$FUSION_STATE"
+    _exit 1
+fi
+# <=================================================>
 #  Start sudo keepalive process
 # <=================================================>
-sudo_keepalive || _exit 1
+sudo_keepalive || { rm -rf "$FUSION_STATE"; _exit 1; }
 # <=================================================>
-
-trap 'rm -f /tmp/fusion_*.log; sudo -H -u builder gpgconf --kill all &>/dev/null || true; sudo rm -rf /tmp/fusion/.gnupg' EXIT
+trap 'rm -rf "$FUSION_STATE" /tmp/fusion_*.log; sudo -H -u builder gpgconf --kill all &>/dev/null || true; sudo rm -rf /tmp/fusion/.gnupg' EXIT
 
 # Ensure log directory exists and is writable by current user
 _log_dir="$(dirname "$LOGFILE")"
@@ -247,18 +329,23 @@ case "$1" in
                 packages) ud_packages;;
                 flatpak) ud_flatpak;;
                 snap) ud_snap;;
+                gh) ud_gh;;
                 *) output "Unknown update target '$2'" RED; _exit 1;;
             esac
             # Print report for single item too
             print_report
         else
-            # Full Update sequence
-            ud_clamav
-            ud_gityank
-            ud_archkeyring
-            ud_packages
-            ud_flatpak
-            ud_snap
+            # Parallel full update
+            pids=()
+            start_spinner "[Fusion] Running updates in parallel"
+            ud_clamav & pids+=($!)
+            ud_gityank --parallel & pids+=($!)
+            ud_packages & pids+=($!)
+            ud_flatpak & pids+=($!)
+            ud_snap & pids+=($!)
+            ud_gh & pids+=($!)
+            wait "${pids[@]}"
+            stop_spinner
 
             # Show results
             print_report
@@ -279,7 +366,7 @@ case "$1" in
     ;;
     *)
         output "Usage: fusion {update [target] | install <packages>}" CYAN
-        output "Targets: clamav, gityank, archkeyring, packages, flatpak, snap" BLUE
+        output "Targets: clamav, gityank, archkeyring, packages, flatpak, snap, gh" BLUE
         output "Default 'update' runs all available targets." BLUE
         _exit 1
     ;;
@@ -287,6 +374,3 @@ esac
 # <=================================================>
 _exit 0
 # <=================================================>
-
-
-# gh extension upgrade --all # as user
