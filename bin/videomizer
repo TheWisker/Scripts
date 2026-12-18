@@ -102,7 +102,7 @@ convert_video() {
     # Initialize Worker (Acquire slot)
     worker_init
     # Cleanup on early exit
-    trap "rm -f \"$target_file\" 2>/dev/null; exit 1" INT TERM
+    trap 'rm -f "$target_file" 2>/dev/null; exit 1' INT TERM
     # Create directory structure if needed
     mkdir -p "$target_dir"
     # Check for existing file
@@ -135,7 +135,7 @@ convert_video() {
     # Execute FFmpeg
     # Pipe stderr to a loop that updates status using plog
     if ffmpeg -n $local_hw_opts -err_detect ignore_err -fflags +genpts+igndts -i "$file" -max_muxing_queue_size 2048 -avoid_negative_ts make_zero -map 0 -map_metadata 0 -map_chapters 0 -map -0:v:1? -map -0:d? $local_video_opts $AUDIO_OPTS $SUB_OPTS $FONT_OPTS "$target_file" -v error -stats 2>&1 | tee -a "/tmp/videomizer_${SLOT_ID}.log" | \
-        while IFS= read -r -d $'\r' line; do plog "$line" WHITE; echo "" >> "/tmp/videomizer_${SLOT_ID}.log"; done; then
+        while IFS= read -r -d $'\r' line; do plog "$line" WHITE; done; then
         pevent "[DONE] ${filename} converted successfully!" GREEN
         code=0
     else
@@ -143,7 +143,7 @@ convert_video() {
         rm -f "$target_file"
         code=1
     fi
-    grep -v "^frame=" "/tmp/videomizer_${SLOT_ID}.log" >> /tmp/videomizer.log 2>/dev/null
+    grep -vE '^(frame=|[[:space:]]*$)' "/tmp/videomizer_${SLOT_ID}.log" >> /tmp/videomizer.log 2>/dev/null
     rm -f "/tmp/videomizer_${SLOT_ID}.log"
     worker_cleanup
     return $code
@@ -177,14 +177,14 @@ check_video() {
     set -o pipefail
     # Using HW_OPTS to speed up decoding make ffmpeg check for errors in file
     if ffmpeg -v error -stats -xerror $local_hw_opts -i "$file" -f null - 2>&1 | tee -a "/tmp/videomizer_${SLOT_ID}.log" | \
-        while IFS= read -r -d $'\r' line; do plog "$line" WHITE; echo "" >> "/tmp/videomizer_${SLOT_ID}.log"; done; then
+        while IFS= read -r -d $'\r' line; do plog "$line" WHITE; done; then
         pevent "[HEALTHY] ${filename} passed integrity check." GREEN
         code=0
     else
         pevent "[CORRUPT] ${filename} contains errors!" RED
         code=1
     fi
-    grep -v "^frame=" "/tmp/videomizer_${SLOT_ID}.log" >> /tmp/videomizer_integrity.log 2>/dev/null
+    grep -vE '^(frame=|[[:space:]]*$)' "/tmp/videomizer_${SLOT_ID}.log" >> /tmp/videomizer_integrity.log 2>/dev/null
     rm -f "/tmp/videomizer_${SLOT_ID}.log"
     worker_cleanup
     return $code
@@ -344,6 +344,7 @@ pause
 #  Dashboard Setup
 # <=============================================================================>
 parallel_init "$PARALLEL_JOBS"
+rm -f /tmp/videomizer_integrity.log
 # <=============================================================================>
 #  Run Integrity Check in Background
 # <=============================================================================>
@@ -369,14 +370,14 @@ notify "Videomizer" "video-x-generic" "Integrity Check Complete" "Batch video ve
 #  Final Report
 # <=============================================================================>
 # Check for corrupt files in logs
-if [ -s /tmp/videomizer.log ]; then
+if [ -s /tmp/videomizer_integrity.log ]; then
     output "[CRITICAL] Some files failed the integrity check!" RED
     # Since we deleted the individual logs, we trust the user to look at the main log if needed
-    output "Errors logged in: /tmp/videomizer.log" YELLOW
+    output "Errors logged in: /tmp/videomizer_integrity.log" YELLOW
     # Open in new window
     if command -v "kitty" &>/dev/null; then
         output "Opening log in new kitty window..." PURPLE
-        run_external "Videomizer Integrity Log" "bat /tmp/videomizer.log"
+        run_external "Videomizer Integrity Log" "bat /tmp/videomizer_integrity.log"
     fi
 else
     output "All checked files are healthy." GREEN
@@ -405,9 +406,11 @@ mkdir -p "$OUT_DIR"
 #  Dashboard Setup
 # <=============================================================================>
 parallel_init "$PARALLEL_JOBS"
+rm -f /tmp/videomizer_integrity.log
 # <=============================================================================>
 #  Run Conversion in Background
 # <=============================================================================>
+rm -f /tmp/videomizer.log
 if [ "$SINGLE_FILE" -eq 1 ]; then
     convert_video "${IN_DIR}/${FILENAME}" "${IN_DIR}" "${OUT_DIR}" "$CQ" &
     XARGS_PID=$!
@@ -526,13 +529,14 @@ if [[ "${opt,,}" != "n" ]]; then
     output "> Jobs: ${PARALLEL_JOBS}" CYAN !
     output "> EXT: ${OUT_EXT}" CYAN
     # Run check_video in parallel on the FINAL output directory
+    rm -f /tmp/videomizer_integrity.log
     find "$OUT_DIR" -type f -iname "*${OUT_EXT}" -print0 | \
         xargs -0 -P "$PARALLEL_JOBS" -I {} bash -c 'check_video "$1"' _ "{}" &
     # Monitor
     monitor "$!"
     notify "Videomizer" "video-x-generic" "Integrity Check Complete" "Video verification finished."
     # Check for corrupt files in logs
-    if [ -f /tmp/videomizer_integrity.log ]; then
+    if [ -s /tmp/videomizer_integrity.log ]; then
         output "[CRITICAL] Some files failed the integrity check!" RED
         # Since we deleted the individual logs, we trust the user to look at the main log if needed
         output "Errors logged in: /tmp/videomizer_integrity.log" YELLOW

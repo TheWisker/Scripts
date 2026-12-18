@@ -52,12 +52,12 @@ export LS_COLORS='
 safe_delete() {
     local file="$1"
     local cache="$2"
-    echo "$file" > ~/.cache/out
     # Ask for confirmation using gum
     if gum confirm "¿Delete permanenty?" --affirmative "Yes" --negative "No" --default=false; then
         # Delete file
         if rm -fr "$file"; then
-            cat "$cache" | grep -vF "$file" > "${cache}.tmp" 2>/dev/null && mv "${cache}.tmp" "$cache"
+            grep -Fxv "$file" "$cache" > "${cache}.tmp" 2>/dev/null
+            (( $? <= 1 )) && mv "${cache}.tmp" "$cache" || rm -f "${cache}.tmp"
             gum style --foreground 212 "File deleted."
             sleep 0.5
         fi
@@ -74,7 +74,7 @@ fuzzy_find() {
     #  Setup Caching for Performance
     ERR_FILE="$(mktemp)"
     CACHE_FILE="$(mktemp)"
-    trap '[[ -n $FD_PID ]] && kill -9 $FD_PID 2>/dev/null; rm -f "$CACHE_FILE" "$ERR_FILE"' EXIT
+    trap '[[ -n $FD_PID ]] && { pkill -P "$FD_PID" 2>/dev/null; kill -9 "$FD_PID" 2>/dev/null; }; rm -f "$CACHE_FILE" "$ERR_FILE"' EXIT
     (
         if fd --hidden --no-ignore --absolute-path --follow --color=always --hyperlink=always . "$path" > "$CACHE_FILE" 2> "$ERR_FILE"; then
             notify "Fuzind" "dialog-information" "Search Finished" "Found $(wc -l < "$CACHE_FILE") items."
@@ -107,7 +107,7 @@ fuzzy_find() {
         --border=rounded \
         --prompt '->_<> ' \
         --expect=ctrl-c,esc \
-        --preview "$0 {} preview" \
+        --preview "\"$0\" {} preview" \
         --preview-window right:60% \
         --input-label '<< Select >>' \
         --header-label '<< Keybinds >>' \
@@ -147,8 +147,9 @@ output "$TITLE" PURPLE
 # <======================================================>
 #  Print Info
 # <======================================================>
+TARGET_DIR="${1:-$HOME}"
 output "Starting Fuzind..." PURPLE
-output "> Target: ${1}" CYAN
+output "> Target: ${TARGET_DIR}" CYAN
 pause
 # <======================================================>
 #  Validate dependencies
@@ -157,11 +158,11 @@ check_packages "fd" "fzf" "xdg-open:xdg-utils" "glow" "eza" "pdftotext:poppler" 
 # <======================================================>
 #  Initialize Fzflib Environment
 # <======================================================>
-fzflib_init "$1"
+fzflib_init "$TARGET_DIR"
 # <======================================================>
 #  Run Finder
 # <======================================================>
-fuzzy_find "$1"
+fuzzy_find "$TARGET_DIR"
 # <======================================================>
 output "" OFF !; _exit 0
 # <======================================================>

@@ -211,7 +211,8 @@ check_site() {
     [ -f "${COOKIES_DIR}/${cookies}" ] && cmd+=("-b" "${COOKIES_DIR}/${cookies}")
     cmd+=("$url")
     # Fetch page content
-    local content="$("${cmd[@]}")" || return 1 # Fail silently (network error)
+    local content
+    content="$("${cmd[@]}")" || return 1 # Fail silently (network error)
     # Filter with selector, if any
     if [[ "$selector" != "_" ]]; then
         content="$(echo "$content" | pup "$selector" 2>/dev/null)"
@@ -231,10 +232,18 @@ check_site() {
         notify "WebSpy" "network-transmit-receive" "Change Detected" "Site: ${url}"
         # Handle popup interface
         (
+            local q_url q_old q_new
+            printf -v q_url '%q' "$url"
+            printf -v q_old '%q' "$old_file"
+            printf -v q_new '%q' "$new_file"
             # Show diff in external window
-            run_external "WebSpy Alert" "output 'Change detected in: ${url}' RED; delta '$old_file' '$new_file'; output '\nReview complete. Close window to ack.' BLUE; pause;"
-            # Update file and remove lock
-            mv "$new_file" "$old_file"
+            if run_external "WebSpy Alert" "output 'Change detected in: '${q_url} RED; delta ${q_old} ${q_new}; output '\nReview complete. Close window to ack.' BLUE; pause;"; then
+                # Update file on successful ack
+                mv "$new_file" "$old_file"
+            else
+                rm -f "$new_file"
+            fi
+            # Remove lock
             rm -f "$lock_file"
         ) &
     else

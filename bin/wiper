@@ -54,13 +54,15 @@ TITLE="
 # <=======================================>
 get_fd_args() {
     local path="$1"
-    local cmd=("fd" "--hidden" "--no-ignore" "--absolute-path" "--color=always" "--hyperlink=always")
-    # Build regex from TARGETS
-    local regex_parts=()
+    local base_cmd=("fd" "--hidden" "--no-ignore" "--absolute-path" "--color=always" "--hyperlink=always")
+    local dir_parts=() file_parts=() any_parts=()
     # Loop through targets
     for target in "${TARGETS[@]}"; do
-        # Extract pattern part
-        local pattern="${target#*:}"
+        local type='' pattern="$target"
+        if [[ "$target" == *:* ]]; then
+            type="${target%%:*}"
+            pattern="${target#*:}"
+        fi
         # Escape dots
         pattern="${pattern//./\\.}"
         # Replace glob * with .*
@@ -68,18 +70,38 @@ get_fd_args() {
         # Replace glob ? with .
         pattern="${pattern//\?/.}"
         # Set anchors as to do exact matches
-        regex_parts+=("^${pattern}$")
+        case "$type" in
+            d) dir_parts+=("^${pattern}$");;
+            f) file_parts+=("^${pattern}$");;
+            *) any_parts+=("^${pattern}$");;
+        esac
     done
-    # Join with | for regex OR
-    local full_regex=$(IFS="|"; echo "${regex_parts[*]}")
-    # Add regex to command
-    # Single quotes to avoid shell expansion issues in eval
-    cmd+=("'${full_regex}'")
-    # Execute du -sh for each result to get size
-    # Output format will be: SIZE\tPATH
-    cmd+=("." "$path" "--exec" "du" "-sh" "{}")
-    # Return arguments string
-    printf "%q " "${cmd[@]}"
+    local cmds=() cmd_str=''
+    if [ ${#dir_parts[@]} -gt 0 ]; then
+        local regex=$(IFS="|"; echo "${dir_parts[*]}")
+        local cmd=("${base_cmd[@]}" "--type" "d" "$regex" "$path" "--exec" "du" "-sh" "{}")
+        printf -v cmd_str '%q ' "${cmd[@]}"
+        cmds+=("${cmd_str% }")
+    fi
+    if [ ${#file_parts[@]} -gt 0 ]; then
+        local regex=$(IFS="|"; echo "${file_parts[*]}")
+        local cmd=("${base_cmd[@]}" "--type" "f" "$regex" "$path" "--exec" "du" "-sh" "{}")
+        printf -v cmd_str '%q ' "${cmd[@]}"
+        cmds+=("${cmd_str% }")
+    fi
+    if [ ${#any_parts[@]} -gt 0 ]; then
+        local regex=$(IFS="|"; echo "${any_parts[*]}")
+        local cmd=("${base_cmd[@]}" "$regex" "$path" "--exec" "du" "-sh" "{}")
+        printf -v cmd_str '%q ' "${cmd[@]}"
+        cmds+=("${cmd_str% }")
+    fi
+    # Join commands with &&
+    local out=''
+    for i in "${!cmds[@]}"; do
+        (( i > 0 )) && out+=" && "
+        out+="${cmds[$i]}"
+    done
+    printf '%s' "$out"
 }
 # <=======================================>
 #  [Sequential] Wiper:
@@ -248,7 +270,8 @@ if [[ "${opt,,}" == "y" ]]; then
             output "SKIPPING (DELETED): ${item}" YELLOW
             continue
         fi
-        SIZE=$(stat -c %s "$item")
+        SIZE=$(du -sb "$item" 2>/dev/null | awk '{print $1}')
+        SIZE="${SIZE:-0}"
         # Remove item
         if rm -fr "$item"; then
             SIZE_DELETED=$(( SIZE_DELETED + SIZE ))

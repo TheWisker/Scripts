@@ -107,9 +107,13 @@ ensure_close() {
     local type="$1" sv1="$2" sv2="$3" sv3="$4" timeout="${5:-0}"
     # Get hash of vault and check if already watched
     local hash="$(echo -n "${type}${sv1}${sv2}${sv3}" | sha256sum | awk '{print $1}')"
-    local lockfile="/tmp/crypta_${hash}.lock"
+    local lockfile="${XDG_RUNTIME_DIR:-/run/user/${UID}}/crypta_${hash}.lock"
     # Kill process if already one watching same vault
-    [[ -f "$lockfile" ]] && kill -9 "$(cat "$lockfile")" 2>/dev/null
+    if [[ -f "$lockfile" ]]; then
+        local old_pid
+        read -r old_pid < "$lockfile" 2>/dev/null
+        [[ "$old_pid" =~ ^[0-9]+$ ]] && kill "$old_pid" 2>/dev/null
+    fi
     # Execute in background
     (
         # Remove PID tracker
@@ -296,15 +300,20 @@ create_vault() {
             output '\nVault created successfully!' GREEN
             ;;
         fscrypt)
-            local dir
+            local dir existed=0
             # Prompt for directory
             input dir 'Directory: ' BLUE !; [[ -z "$dir" ]] && return 1
+            [[ -d "$dir" ]] && existed=1
+            # Make directory if needed before realpath/stat
+            mkdir -p "$dir" || { output "Failed to create directory '${dir}'!" RED; return 1; }
             dir="$(realpath "$dir")"
             # Check filesystem is compatible
             local fstype="$(stat -f -c %T "$dir")"
             case "$fstype" in
                 ext4|f2fs|ubifs);;
-                *) output "Filesystem '${fstype}' does not support FSCrypt!" RED; return 1;;
+                *)
+                    (( existed == 0 )) && rmdir "$dir" 2>/dev/null
+                    output "Filesystem '${fstype}' does not support FSCrypt!" RED; return 1;;
             esac
             # Get mount of the filesystem dir is at
             local mnt="$(df --output=target "$dir" | tail -n 1)"
@@ -315,8 +324,6 @@ create_vault() {
                 sudo fscrypt setup --quiet "$mnt" || { stop_spinner; output "Failed to initialize FSCrypt on '${mnt}'!" RED; return 1; }
                 stop_spinner
             fi
-            # Make directory if needed
-            mkdir -p "$dir"
             # Check if already encrypted
             fscrypt status "$dir" 2>/dev/null | grep -q 'Encrypted: Yes' && { output "Target dir '${dir}' is already encrypted!" YELLOW; return 1; }
             # Check if there are files in directory
@@ -379,7 +386,8 @@ remove_vault() {
         gocryptfs)
             # Remove the specific line from the registry
             # We match the specific source and destination to avoid ID collisions
-            if grep -F -v "${sv1}${SEPARATOR}${sv2}${SEPARATOR}${sv3}" "$REGISTRY" > "${REGISTRY}.tmp"; then
+            grep -Fxv "${sv1}${SEPARATOR}${sv2}${SEPARATOR}${sv3}" "$REGISTRY" > "${REGISTRY}.tmp"
+            if (( $? <= 1 )); then
                 # Move temp registry and ensure vault gets closed
                 mv "${REGISTRY}.tmp" "$REGISTRY"; close gocryptfs "$sv3"
                 output 'Successfuly removed from registry.' GREEN
@@ -396,6 +404,7 @@ remove_vault() {
                 stop_spinner; output 'Shredded all vault data successfully!' GREEN
                 audit_log "Shredded Vault Contents (GoCryptFS): ${sv1} <${sv2}>"
             else
+                rm -f "${REGISTRY}.tmp" 2>/dev/null
                 output 'Failed to remove entry from registry!' RED
                 audit_log "Failed to Remove Vault (GoCryptFS): ${sv1} <${sv2}>"
                 return 1
@@ -709,7 +718,9 @@ open_vault() {
         nohup xdg-open "$sv3" &>/dev/null &
         # Ask to watch opened vault
         input timeout 'Auto-close vault? [N/?s]: ' YELLOW !
-        [[ -n "$timeout" ]] && ensure_close "$type" "$sv1" "$sv2" "$sv3" "$timeout"
+        if [[ -n "$timeout" && "${timeout,,}" != 'n' && "${timeout,,}" != 'no' ]]; then
+            [[ "$timeout" =~ ^[0-9]+([smhd]?)$ ]] && ensure_close "$type" "$sv1" "$sv2" "$sv3" "$timeout" || output "Invalid auto-close timeout '${timeout}', skipping." YELLOW
+        fi
     else
         output '\nFailed to open vault!' RED; logmsg='Failed Unlock Attempt'
         [[ "${type,,}" == 'gocryptfs' ]] && rmdir "$sv3" 2>/dev/null

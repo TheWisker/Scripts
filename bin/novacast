@@ -90,7 +90,7 @@ init_topology() {
     # Crate whitelist and blacklist files if they dont exist
     touch "$WL_FILE" "$BL_FILE"
     # Store current Syncthing device id for discovery
-    [[ "$(<"$ID_FILE")" != "$(syncthing device-id 2>/dev/null)" ]] && syncthing device-id 2>/dev/null > "$ID_FILE"
+    [[ ! -f "$ID_FILE" || "$(<"$ID_FILE")" != "$(syncthing device-id 2>/dev/null)" ]] && syncthing device-id 2>/dev/null > "$ID_FILE"
     return 0
 }
 # <=======================================================================>
@@ -388,10 +388,15 @@ verify_gpg() {
     if [[ "$ext" == 'tzst' ]]; then
         # Unpack GPG binary into zstd tarball
         start_spinner "Stripping signature from zstd tarball" >&2
-        gpg --homedir "$GPG_DIR" --batch --yes --quiet --output "${file}.tmp" --decrypt "$file" 2>>"$ERR_FILE" || { stop_spinner >&2; rm -f "${file}.tmp" 2>/dev/null; return 0; }
-        stop_spinner >&2
-        # Move to final destination
-        mv "${file}.tmp" "$file"
+        if gpg --homedir "$GPG_DIR" --batch --yes --quiet --output "${file}.tmp" --decrypt "$file" 2>>"$ERR_FILE"; then
+            stop_spinner >&2
+            # Move to final destination
+            mv "${file}.tmp" "$file"
+        else
+            stop_spinner >&2
+            rm -f "${file}.tmp" 2>/dev/null
+            return 1
+        fi
     fi
     # Check if GPG command succeded and signature was valid and ultimate trust
     [[ $sc -eq 0 && $valid_sig -gt 0 && $ultimate_trust -gt 0 ]] || return 1
@@ -418,8 +423,36 @@ source_metadata() {
         ;;
         *) return 1;;
     esac
-    # Source metadata
-    source <(printf '%s\n' "$metadata") || return 1
+    # Parse metadata safely without executing bash code
+    local line cur_key='' cur_val=''
+    while IFS= read -r line || [[ -n "$line" ]]; do
+        if [[ -z "$cur_key" ]]; then
+            [[ "$line" =~ ^([A-Z_]+)=\'(.*)$ ]] || continue
+            local key="${BASH_REMATCH[1]}" rest="${BASH_REMATCH[2]}"
+            case "$key" in
+                TASK_ID|TIMESTAMP|TTL|ORIGIN|CMD|CPATH|PRIORITY|RICOCHET|RICOCHET_ID) ;;
+                *) continue;;
+            esac
+            rest="${rest//\'\\\'\'/$'\x01'}"
+            if [[ "$rest" == *"'" ]]; then
+                rest="${rest%\'}"
+                printf -v "$key" '%s' "${rest//$'\x01'/\'}"
+            else
+                cur_key="$key"
+                cur_val="$rest"
+            fi
+        else
+            line="${line//\'\\\'\'/$'\x01'}"
+            if [[ "$line" == *"'" ]]; then
+                cur_val+=$'\n'"${line%\'}"
+                printf -v "$cur_key" '%s' "${cur_val//$'\x01'/\'}"
+                cur_key=''
+                cur_val=''
+            else
+                cur_val+=$'\n'"$line"
+            fi
+        fi
+    done <<< "$metadata"
     # Ensure core variables exist
     [ -z "$TASK_ID" ] && return 1
     [ -z "$TIMESTAMP" ] && return 1
@@ -479,11 +512,15 @@ strip() {
             sed '/^-----BEGIN PGP SIGNED MESSAGE-----/,/^$/d; /^-----BEGIN PGP SIGNATURE-----/,$d' "$lock_file" > "$tmp_file"
             ;;
         tzst)
-            # Extract metadata and strip it of its signature
-            tar -xOf "$lock_file" metadata.sig 2>/dev/null | \
-            sed '/^-----BEGIN PGP SIGNED MESSAGE-----/,/^$/d; /^-----BEGIN PGP SIGNATURE-----/,$d' > "$tmp_file" || return 1
-            # Append tree structure of the data
-            echo "TREE=\"$(tar -tf "$lock_file" | tree --fromfile)\"" >> "$tmp_file"
+            if tar -tf "$lock_file" &>/dev/null; then
+                # Extract metadata and strip it of its signature
+                tar -xOf "$lock_file" metadata.sig 2>/dev/null | \
+                sed '/^-----BEGIN PGP SIGNED MESSAGE-----/,/^$/d; /^-----BEGIN PGP SIGNATURE-----/,$d' > "$tmp_file" || return 1
+                # Append tree structure of the data
+                echo "TREE=\"$(tar -tf "$lock_file" | tree --fromfile)\"" >> "$tmp_file"
+            else
+                printf "TASK_ID='%s'\nORIGIN='%s'\n" "$TASK_ID" "$ORIGIN" > "$tmp_file"
+            fi
             # Send whole tzst to trashcan for delayed deletion
             mv "$lock_file" "${TRASHCAN_DIR}/$(basename "$lock_file" .lock)"
             ;;
@@ -507,8 +544,16 @@ execute_item() {
     local ext="${file##*.}"
     # Check GPG signature validity
     local is_valid="$(verify_gpg "$lock_file" "$ext" && echo 'true' || echo 'false')"
-    # Extract metadata variables
-    source_metadata "$lock_file" "$ext" || return 1
+    # Extract metadata variables safely (allow unreadable payload on invalid signature)
+    if ! source_metadata "$lock_file" "$ext"; then
+        if [[ "$is_valid" != "true" ]]; then
+            export TASK_ID="${TASK_ID:-${file%%.*}}" TIMESTAMP="${TIMESTAMP:-$(date +%s)}"
+            export ORIGIN="${ORIGIN:-Unknown}" CMD="${CMD:-<unreadable or corrupted payload>}" CPATH="${CPATH:--}"
+        else
+            tput rmcup
+            return 1
+        fi
+    fi
     # Initialize fallback execution directory
     local fbck_execd="/run/user/${UID}/novacast_${TASK_ID}"
     # Local color definitions
@@ -576,7 +621,7 @@ execute_item() {
                 motive='Usr'; final_dir="$ARCHIVED_DIR"
             else
                 # Unpack data if needed, and store dir path into variable so CMD contents can use it
-                [[ "$ext" == 'tzst' ]] && { NOVACAST_CDATA="$(tzst_unpack "$lock_file")/data" || return 1; export NOVACAST_CDATA; }
+                [[ "$ext" == 'tzst' ]] && { NOVACAST_CDATA="$(tzst_unpack "$lock_file")/data" || { tput rmcup; return 1; }; export NOVACAST_CDATA; }
                 # Write execution start to log
                 write_log 'Executing' "$ORIGIN" "$LOCALHOST" "$CMD" "$TASK_ID"
                 # Output execution start message
@@ -768,8 +813,17 @@ cast_command() {
         tput smcup; clear
         # Output executing message
         output "Executing command locally on ${LOCALHOST}..." PURPLE
+        # Prepare local execution environment
+        local local_cdata=''
+        export CPATH="${FLAG_PATH:-$HOME}"
+        if [[ "$type" == 'tzst' && ${#files[@]} -gt 0 ]]; then
+            local_cdata="$(mktemp -d)"
+            for file in "${files[@]}"; do cp -a "$file" "${local_cdata}/"; done
+            export NOVACAST_CDATA="$local_cdata"
+        fi
         # Evaluate command locally
-        eval "$cmd"; pause
+        (cd "$CPATH" 2>/dev/null && eval "$cmd"); pause
+        [ -n "$local_cdata" ] && rm -fr "$local_cdata" 2>/dev/null
         # Switch to main buffer
         tput rmcup
     fi
@@ -778,7 +832,8 @@ cast_command() {
 #  Await ricochet response
 # <=======================================================================>
 await_response() {
-    local id="$1" ext="$2" targets
+    local id="$1"; shift
+    local exts=("$@") targets
     # Check detach flag for waiting response
     if [[ "$FLAG_DETACH" == 'false' ]]; then
         # Output start message
@@ -791,30 +846,32 @@ await_response() {
         # Loop indefinitely
         while true; do
             # Loop through pending items in inbox
-            for item in "${INBOX_DIR}/"*.${ext}; do
-                is_match=0
-                # Check if its a file
-                [ -f "$item" ] || continue
-                # Switch on extension
-                case "${item##*.}" in
-                    cmd) grep -q "RICOCHET_ID='${id}'" "$item" 2>/dev/null && is_match=1;;
-                    tzst)
-                        gpg --homedir "$GPG_DIR" --batch --yes --quiet --decrypt "$item" 2>/dev/null | \
-                        tar -I zstd -xOf - metadata.sig 2>/dev/null | \
-                        grep -q "RICOCHET_ID='${id}'" && is_match=1
-                        ;;
-                esac
-                # Check if its our response
-                if [ $is_match -eq 1 ]; then
-                    stop_spinner; ((count++))
-                    output "(${count}/${total}) Ricochet response received!" GREEN !
-                    output "Processing it..." YELLOW
-                    sub_cmd "$item" || return 1
-                    # Return if received total responses
-                    [ $count -ge $total ] && { output 'All ricochet responses received!' GREEN; return 0; }
-                    # Start spinner again
-                    start_spinner "Awaiting $((total - count)) response(s)"
-                fi
+            for ext in "${exts[@]}"; do
+                for item in "${INBOX_DIR}/"*.${ext}; do
+                    is_match=0
+                    # Check if its a file
+                    [ -f "$item" ] || continue
+                    # Switch on extension
+                    case "${item##*.}" in
+                        cmd) grep -q "RICOCHET_ID='${id}'" "$item" 2>/dev/null && is_match=1;;
+                        tzst)
+                            gpg --homedir "$GPG_DIR" --batch --yes --quiet --decrypt "$item" 2>/dev/null | \
+                            tar -I zstd -xOf - metadata.sig 2>/dev/null | \
+                            grep -q "RICOCHET_ID='${id}'" && is_match=1
+                            ;;
+                    esac
+                    # Check if its our response
+                    if [ $is_match -eq 1 ]; then
+                        stop_spinner; ((count++))
+                        output "(${count}/${total}) Ricochet response received!" GREEN !
+                        output "Processing it..." YELLOW
+                        sub_cmd "$item" || return 1
+                        # Return if received total responses
+                        [ $count -ge $total ] && { output 'All ricochet responses received!' GREEN; return 0; }
+                        # Start spinner again
+                        start_spinner "Awaiting $((total - count)) response(s)"
+                    fi
+                done
             done
             sleep 1
         done
@@ -828,8 +885,8 @@ cleanup() {
     local term="$1"
     # Clean data directory if defined
     rm -fr "$NOVACAST_CDATA" 2>/dev/null
-    # Cleanup execution stagind directory
-    [ -n "$TASK_ID" ] && rm -fr "/run/user/${UID}/novacast_exec_${TASK_ID}" 2>/dev/null
+    # Cleanup execution staging directory and temp script
+    [ -n "$TASK_ID" ] && rm -fr "/run/user/${UID}/novacast_${TASK_ID}" "/run/user/${UID}/novacast_cmd_${TASK_ID}.sh" 2>/dev/null
     # Only on Ctrl+C
     if [ -n "$term" ]; then
         # Unlock current locked item as to avoid losing it
@@ -874,7 +931,8 @@ sub_open() {
         )" type='tzst'; cast_command "$target"
     else
         # Cast the command to the selected target hosts
-        sub_run "nohup ${app} '${target}' &>/dev/null &"
+        local starget="${target//\'/\'\\\'\'}"
+        sub_run "nohup ${app} '${starget}' &>/dev/null &"
     fi
 }
 # <=======================================================================>
@@ -895,7 +953,8 @@ sub_notify() {
     # Check if a title was provided
     [ -z "$title" ] && { output 'Missing required title string.' RED; return 1; }
     # Cast the command to the selected target hosts
-    sub_run "notify-send${args} -a Novacast '${title}' '${body}'"
+    local stitle="${title//\'/\'\\\'\'}" sbody="${body//\'/\'\\\'\'}"
+    sub_run "notify-send ${args} -a Novacast '${stitle}' '${sbody}'"
 }
 # <=======================================================================>
 sub_send() {
@@ -967,10 +1026,10 @@ sub_glow() {
         # Output some metadata about the file
         file_summary "$target"
         # Cast the command to the selected target hosts
-        local cmd="glow \"\${NOVACAST_CDATA}/$(basename "$file")\"" type='tzst'; cast_command "$file"
+        local cmd="glow \"\${NOVACAST_CDATA}/$(basename "$target")\"" type='tzst'; cast_command "$target"
     else
         # Cast the command to the selected target hosts
-        sub_run "echo -en '${target}' | glow"
+        sub_run "echo -n '$(base64 -w 0 <<< "$target")' | base64 -d | glow"
     fi
 }
 # <=======================================================================>
@@ -982,14 +1041,16 @@ sub_exec() {
     [ -f "$file" ] || { output 'Executable file does not exist.' RED; return 1; }
     # Check if the file to execute is empty
     [ -s "$file" ] || { output 'Executable file is empty.' RED; return 1; }
+    local base_name="$(basename "$file")"
+    base_name="${base_name//\'/\'\\\'\'}"
     # Cast the command to the selected target hosts
     local cmd="$(cat <<- EOF
 		staging="/run/user/\${UID}/novacast_\${TASK_ID}"
 		mkdir -p "\${staging}"
 		rsync -a "\${NOVACAST_CDATA:?}/" "\${staging}/"
-        cd "\${staging}"
-		chmod +x '$(basename "$file")'
-		./'$(basename "$file")'
+		cd "\${staging}"
+		chmod +x '${base_name}'
+		./'${base_name}'
 		EOF
     )" type='tzst'; cast_command "$file"
 }
@@ -1107,8 +1168,8 @@ sub_audio() {
 sub_logs() {
     check_packages 'bat'
     local hosts=() logfiles=()
-    # Get selected host or only localhost by default
-    [ ${#TARGET_HOSTS[@]} -gt 0 ] && hosts=("${TARGET_HOSTS[@]}") || hosts=("$(get_known_hosts)" "$LOCALHOST")
+    # Get selected host or all hosts by default
+    [ ${#TARGET_HOSTS[@]} -gt 0 ] && hosts=("${TARGET_HOSTS[@]}") || hosts=($(get_known_hosts) "$LOCALHOST")
     # Loop through selected hosts
     for host in "${hosts[@]}"; do
         # Get all logfiles of host if any
@@ -1318,7 +1379,9 @@ sub_daemon() {
         # Run inbox item in new kitty window
         kitty --class novacast-run -e "$(dirname "${BASH_SOURCE[0]}")/novacast" cmd "${INBOX_DIR}/${file}" &>/dev/null &
         # Notify user of command received
-        notify 'Novacast' 'emblem-synchronizing' 'Command Received' "Host: $(sed -n 's/^ORIGIN=//p' "${INBOX_DIR}/${file}" | tr -d \')"; sound 'message-new-instant'
+        local origin=''
+        [[ "$file" == *.cmd ]] && origin="$(sed -n 's/^ORIGIN=//p' "${INBOX_DIR}/${file}" | tr -d \')" || origin='Encrypted (.tzst)'
+        notify 'Novacast' 'emblem-synchronizing' 'Command Received' "Host: ${origin:-Unknown}"; sound 'message-new-instant'
         # Output current entry line
         output "Received item: " BLUE ! !; output "$file" CYAN;
     done
@@ -1474,8 +1537,8 @@ while getopts ':h:p:t:euodx' opt; do
         o) FLAG_OVERWRITE='true';;
         d) FLAG_DETACH='true';;
         x)
-            TARGET_HOSTS=("$(
-                printf '%s\n' $(get_known_hosts) ${LOCALHOST} | fzf \
+            mapfile -t TARGET_HOSTS < <(
+                printf '%s\n' $(get_known_hosts) "${LOCALHOST}" | fzf \
                 --ansi \
                 --cycle \
                 --multi \
@@ -1500,9 +1563,9 @@ while getopts ':h:p:t:euodx' opt; do
                 --header="ESC: Exit | TAB: Select | ENTER: Continue" \
                 --color 'header-border:#4a76a8,header-label:#a1c4f0' \
                 --bind 'result:transform-list-label:[ -z "$FZF_QUERY" ] && echo "<< $FZF_MATCH_COUNT items >>" || echo "<< $FZF_MATCH_COUNT matches >>"'
-            )")
+            )
             # Check if anything was selected
-            [ -z "${TARGET_HOSTS[@]}" ] && { output 'Selection aborted...' YELLOW; _exit 0; }
+            [ ${#TARGET_HOSTS[@]} -eq 0 ] && { output 'Selection aborted...' YELLOW; _exit 0; }
             ;;
         \?) output "Invalid option -${OPTARG}" RED; _exit 1;;
         :)  output "Option -${OPTARG} requires an argument." RED; _exit 1;;

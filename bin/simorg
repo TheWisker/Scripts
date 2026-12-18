@@ -75,7 +75,7 @@ case "$SCAN_TYPE" in
         # Set default for video
         [ -z "$SENSITIVITY" ] && SENSITIVITY=15
         # Check if between allowed values (integers)
-        if (( SENSITIVITY < 0 || SENSITIVITY > 20 )); then
+        if [[ ! "$SENSITIVITY" =~ ^[0-9]+$ ]] || (( SENSITIVITY < 0 || SENSITIVITY > 20 )); then
             output "Invalid sensitivity. Must be between 0 and 20." RED
             _exit 1
         fi
@@ -84,7 +84,7 @@ case "$SCAN_TYPE" in
         # Set default for audio
         [ -z "$SENSITIVITY" ] && SENSITIVITY=4.0
         # Check if between allowed values (floats)
-        if awk "BEGIN {exit !($SENSITIVITY >= 0.0 && $SENSITIVITY <= 10.0)}" < /dev/null; then
+        if [[ ! "$SENSITIVITY" =~ ^[0-9]+(\.[0-9]+)?$ ]] || ! awk "BEGIN {exit !($SENSITIVITY >= 0.0 && $SENSITIVITY <= 10.0)}" < /dev/null; then
             output "Invalid sensitivity. Must be between 0.0 and 10.0." RED
             _exit 1
         fi
@@ -283,7 +283,7 @@ if [[ "${opt,,}" == "y" ]]; then
     SIZE_DELETED=0
     output "Deleting..." RED
     for item in "${ITEMS_TO_DELETE[@]}"; do
-        SIZE=$(stat -c %s "$item")
+        SIZE=$(stat -c %s "$item" 2>/dev/null || echo 0)
         if rm -f "$item"; then
             SIZE_DELETED=$(( SIZE_DELETED + SIZE ))
             output "Deleted: ${item}" GREEN !
