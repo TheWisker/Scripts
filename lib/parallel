@@ -104,18 +104,29 @@ monitor() {
     tput civis
     # Deactivate echo of control sequences
     stty -echoctl
+    local first_draw=1
     # While main process is alive or we have workers alive
     while kill -0 "$pid" 2>/dev/null || ls -d "${PARALLEL_TMP}/lock_"* >/dev/null 2>&1 || ls "${PARALLEL_TMP}/slot_"*.status >/dev/null 2>&1; do
-        # 0. Move cursor up
-        tput cuu "$PARALLEL_JOBS"
+        # 0. Move cursor up (skip on first draw so header lines aren't overwritten)
+        if (( first_draw )); then
+            first_draw=0
+        else
+            tput cuu "$PARALLEL_JOBS"
+        fi
         # 1. Process Events
         process_events
         # 2. Draw Dashboard
+        local cols width
+        cols=$(tput cols 2>/dev/null || echo 80)
+        width=$((cols - 12))
+        (( width < 1 )) && width=1
         for ((i=0; i<PARALLEL_JOBS; i++)); do
             # Check if file exists
             if [ -f "${PARALLEL_TMP}/slot_${i}.status" ]; then
-                # Truncate to width - 12 chars
-                printf "\r\033[K\033[1;36mWorker %d: %-.*s\033[0m\n" "$i" $(($(tput cols) - 12)) "$(cat "${PARALLEL_TMP}/slot_${i}.status")"
+                # Strip ANSI before byte-truncating so escape sequences aren't sliced, then reset color
+                local status_text
+                status_text="$(sed -E 's/\x1b\[[0-9;]*[a-zA-Z]//g' "${PARALLEL_TMP}/slot_${i}.status" 2>/dev/null)"
+                printf "\r\033[K\033[1;36mWorker %d: %-${width}.${width}s\033[0m\n" "$i" "$status_text"
             else
                 printf "\r\033[K\033[1;33mWorker %d: Idle\033[0m\n" "$i"
             fi

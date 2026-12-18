@@ -195,13 +195,13 @@ run_command() {
     local holder_opts holder_dyn_opts dyn_cmd opt seen
     clear
 
-    # Loop trough each placeholder in the command
-    for holder in $(grep -oP '<<\K[^>]+(?=>>)' <<< "$command"); do
+    # Loop trough each unique placeholder in the command
+    for holder in $(grep -oP '<<\K[^>]+(?=>>)' <<< "$command" | awk '!seen[$0]++'); do
 
         [ -z "$holder" ] && continue
 
         # Get static placeholder options if defined
-        IFS=, holder_opts=($(get_entry "$section" "Placeholder Options <<${holder}>>" "$number"))
+        IFS=',' read -ra holder_opts <<< "$(get_entry "$section" "Placeholder Options <<${holder}>>" "$number")"
 
         # Get dynamic placeholder command if defined
         dyn_cmd="$(get_entry "$section" "Placeholder Command <<${holder}>>" "$number")"
@@ -297,7 +297,7 @@ run_command() {
 
                     # Check if option is valid
                     if [[ "$opt" =~ ^[0-9]+$ ]]; then
-                        [ "$opt" -gt 0 ] && [ "$opt" -le "$count" ] && { clear; break; }
+                        [ "$opt" -gt 0 ] && [ "$opt" -lt "$count" ] && { clear; break; }
                         [ "$opt" -eq 0 ] && return 2;
                     fi
 
@@ -313,8 +313,8 @@ run_command() {
             input opt "Enter value for <<${holder}>>: " BLUE
         fi
 
-        # Substitute the placeholder in the command for the choosed option
-        command=${command/<<${holder}>>/$opt}
+        # Substitute all occurrences of the placeholder in the command for the choosed option
+        command=${command//<<${holder}>>/$opt}
     done
 
     clear
@@ -392,9 +392,9 @@ ask_command() {
             # Toggle loop
             while true; do
                 # Construct dynamic header
-                header_str="^S ($( [ $s_sudo -eq 1 ] && "$(output 'ON' GREEN ! !)" || "$(output 'OFF' RED ! !)" )): Sudo Command"
-                header_str+=" | ^G ($( [ $s_grep -eq 1 ] && "$(output 'ON' GREEN ! !)" || "$(output 'OFF' RED ! !)" )): Grep Output"
-                header_str+=" | ^Y ($( [ $s_clip -eq 1 ] && "$(output 'ON' GREEN ! !)" || "$(output 'OFF' RED ! !)" )): Copy Output"
+                header_str="^S ($( [ $s_sudo -eq 1 ] && output 'ON' GREEN ! ! || output 'OFF' RED ! ! )): Sudo Command"
+                header_str+=" | ^G ($( [ $s_grep -eq 1 ] && output 'ON' GREEN ! ! || output 'OFF' RED ! ! )): Grep Output"
+                header_str+=" | ^Y ($( [ $s_clip -eq 1 ] && output 'ON' GREEN ! ! || output 'OFF' RED ! ! )): Copy Output"
 
                 result="$( \
                     echo "${fzf_list%$'\n'}" | fzf \
@@ -467,21 +467,20 @@ ask_command() {
             PREFIX="sudo ${PREFIX}"
         fi
 
-        # Check for grep suffix
-        if [[ $opt = *\_ ]]; then
-            opt="${opt::-1}"
-            SUFFIX="${SUFFIX} | grep -i <<_pattern_>>"
-        fi
-
-        # Check for clipboard suffix
-        if [[ $opt = *\> ]]; then
-            opt="${opt::-1}"
-            SUFFIX="${SUFFIX} | xclip -selection clipboard"
-        fi
+        # Check for grep/clipboard suffixes in any order
+        while [[ $opt == *\_ || $opt == *\> ]]; do
+            if [[ $opt == *\_ ]]; then
+                opt="${opt::-1}"
+                [[ "$SUFFIX" != *'grep -i'* ]] && SUFFIX="${SUFFIX} | grep -i <<_pattern_>>"
+            elif [[ $opt == *\> ]]; then
+                opt="${opt::-1}"
+                [[ "$SUFFIX" != *'xclip -selection clipboard'* ]] && SUFFIX="${SUFFIX} | xclip -selection clipboard"
+            fi
+        done
 
         # Check if option is valid
         if [[ "$opt" =~ ^[0-9]+$ ]]; then
-            [ "$opt" -gt 0 ] && [ "$opt" -le "$count" ] && { clear; break; }
+            [ "$opt" -gt 0 ] && [ "$opt" -lt "$count" ] && { clear; break; }
             [ "$opt" -eq 0 ] && return 1;
         fi
 
@@ -546,7 +545,13 @@ while true; do
     case "$opt" in
         0) break;;
         ''|*[!0-9]*) output "Invalid option '${opt}'!" YELLOW && pause;;
-        *) run_section $((opt - 1)) && pause;;
+        *)
+            if [ "$opt" -ge 1 ] && [ "$opt" -le "${#SOPTIONS[@]}" ]; then
+                run_section $((opt - 1)) && pause
+            else
+                output "Invalid option '${opt}'!" YELLOW && pause
+            fi
+            ;;
     esac
     # Clear screen
     clear

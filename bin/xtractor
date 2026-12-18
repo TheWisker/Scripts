@@ -60,26 +60,45 @@ setup_environment() {
     export NODE_PATH="${NODE_ROOT}"
 }
 # <=====================================================================>
+#  [Functional] Queue Helpers:
+# <=====================================================================>
+queue_peek() {
+    flock -s 9
+    head -n 1 "$QUEUE_FILE"
+} 9>"${QUEUE_FILE}.lock"
+
+queue_pop() {
+    flock -x 9
+    sed -i '1d' "$QUEUE_FILE"
+} 9>"${QUEUE_FILE}.lock"
+
+queue_push() {
+    flock -x 9
+    printf '%s\n' "$1" >> "$QUEUE_FILE"
+} 9>"${QUEUE_FILE}.lock"
+# <=====================================================================>
 #  [Functional] Worker Logic:
 # <=====================================================================>
 run_worker() {
     local blacklist="$1" quality="$2" dl_dir="$3"
+    local max_retries=3
+    local -A retry_counts=()
     output "Started Worker (Profile: ${PROFILE_NAME}):" BLUE !
     [ -n "$blacklist" ] && output "> Blacklist: ${blacklist}" CYAN !
     [ -n "$quality" ] && output "> Quality Selector: ${quality}" CYAN !
     output "> Download Dir: ${dl_dir}" CYAN
     # Set trap for deleting log file on exit
-    trap "/tmp/xtractor_${PROFILE_NAME}.log &> /dev/null" EXIT
+    trap 'rm -f "/tmp/xtractor_${PROFILE_NAME}.log" &>/dev/null' EXIT
     while true; do
         if [ -s "$QUEUE_FILE" ]; then
             stop_spinner
-            # Read first link
-            raw_link="$(head -n 1 "$QUEUE_FILE")"
+            # Read first link safely under lock
+            raw_link="$(queue_peek)"
             if [[ -n "$raw_link" ]]; then
                 # Deduplication Check (Input)
                 if grep -Fxq "$raw_link" "$HISTORY_FILE"; then
                     output "[SKIP] Input already processed: ${raw_link}" YELLOW !
-                    sed -i '1d' "$QUEUE_FILE"
+                    queue_pop
                 else
                     output "[PROCESSING] ${raw_link}" BLUE !
                     # Define temporary stderr log for this run
@@ -99,13 +118,14 @@ run_worker() {
                     # Switch on exit code
                     case $exit_code in
                         0) # SUCCESS
+                            unset 'retry_counts[$raw_link]'
                             # Deduplication Check (Output)
                             if grep -Fxq "$video_src" "$HISTORY_FILE"; then
                                 output "> [SKIP] Result already exists: ${video_src}" YELLOW
                                 echo "${video_src}|${raw_link}" >> "$MAP_FILE"
-                                sed -i '1d' "$QUEUE_FILE"
+                                queue_pop
                             else
-                                echo "> [OK] Valid Link: ${video_src}" GREEN
+                                output "> [OK] Valid Link: ${video_src}" GREEN
                                 job_name="Xtractor_${PROFILE_NAME}_$(date +%s%N).crawljob"
                                 {
                                     echo "text=${video_src}"
@@ -121,21 +141,31 @@ run_worker() {
                                 echo "$video_src" >> "$HISTORY_FILE"
                                 echo "${video_src}|${raw_link}" >> "$MAP_FILE"
                                 # Success: Remove from queue
-                                sed -i '1d' "$QUEUE_FILE"
+                                queue_pop
                             fi
                             ;;
                         2) # BLACKLISTED
                             output "[BLACKLIST] Result matched exclusion pattern!" RED
-                            # Conservative: Rotate to end
-                            echo "$raw_link" >> "$QUEUE_FILE"
-                            sed -i '1d' "$QUEUE_FILE"
+                            retry_counts["$raw_link"]=$(( ${retry_counts["$raw_link"]:-0} + 1 ))
+                            queue_pop
+                            if (( retry_counts["$raw_link"] >= max_retries )); then
+                                output "[DROP] Max retries (${max_retries}) reached: ${raw_link}" RED
+                                unset 'retry_counts[$raw_link]'
+                            else
+                                queue_push "$raw_link"
+                            fi
                             sleep 1
                             ;;
                         *) # ERROR / TIMEOUT
                             output "[ERROR] Extraction failed or empty." RED
-                            # Conservative: Rotate to end
-                            sed -i '1d' "$QUEUE_FILE"
-                            echo "$raw_link" >> "$QUEUE_FILE"
+                            retry_counts["$raw_link"]=$(( ${retry_counts["$raw_link"]:-0} + 1 ))
+                            queue_pop
+                            if (( retry_counts["$raw_link"] >= max_retries )); then
+                                output "[DROP] Max retries (${max_retries}) reached: ${raw_link}" RED
+                                unset 'retry_counts[$raw_link]'
+                            else
+                                queue_push "$raw_link"
+                            fi
                             sleep 1
                             ;;
                     esac
@@ -162,7 +192,7 @@ run_listener() {
             # Simple Regex for HTTP/HTTPS
             if [[ "$curr_clip" =~ ^https?:// ]]; then
                 output "[NEW] Queued: ${curr_clip}" BLUE
-                echo "$curr_clip" >> "$QUEUE_FILE"
+                queue_push "$curr_clip"
             fi
         fi
         sleep 0.5
@@ -237,7 +267,7 @@ if [[ "$2" == "--retry" ]]; then
         output "-> Removed from history (input): ${ORIGINAL_LINK}" GREEN !
     fi
     # 4. Re-queue original
-    echo "$ORIGINAL_LINK" >> "$QUEUE_FILE"
+    queue_push "$ORIGINAL_LINK"
     output "\n[RESTORED] Original link pushed back to queue." GREEN
     _exit 0
 fi
@@ -255,9 +285,9 @@ ARG_BLACKLIST="" ARG_QUALITY="" ARG_OUTPUT=""
 # Loop
 while [[ "$#" -gt 0 ]]; do
     case "$1" in
-        --blacklist) ARG_BLACKLIST="$2"; shift;;
-        --quality) ARG_QUALITY="$2"; shift;;
-        --output) ARG_OUTPUT="$2"; shift;;
+        --blacklist) [ -n "$2" ] || { output "Missing argument for ${1}" RED; _exit 1; }; ARG_BLACKLIST="$2"; shift;;
+        --quality)   [ -n "$2" ] || { output "Missing argument for ${1}" RED; _exit 1; }; ARG_QUALITY="$2"; shift;;
+        --output)    [ -n "$2" ] || { output "Missing argument for ${1}" RED; _exit 1; }; ARG_OUTPUT="$2"; shift;;
         *) output "Unknown parameter: ${1}" RED; _exit 1;;
     esac
     shift
@@ -300,9 +330,9 @@ else
     [ -n "$ARG_BLACKLIST" ] && LAST_BLACKLIST="$ARG_BLACKLIST"
     [ -n "$ARG_QUALITY" ] && LAST_QUALITY="$ARG_QUALITY"
     [ -n "$ARG_OUTPUT" ] && LAST_OUTPUT="$ARG_OUTPUT"
-    echo "LAST_BLACKLIST='${LAST_BLACKLIST}'" > "$CONFIG_FILE"
-    echo "LAST_QUALITY='${LAST_QUALITY}'" >> "$CONFIG_FILE"
-    echo "LAST_OUTPUT='${LAST_OUTPUT}'" >> "$CONFIG_FILE"
+    printf "LAST_BLACKLIST='%s'\n" "${LAST_BLACKLIST//\'/\'\\\'\'}" > "$CONFIG_FILE"
+    printf "LAST_QUALITY='%s'\n" "${LAST_QUALITY//\'/\'\\\'\'}" >> "$CONFIG_FILE"
+    printf "LAST_OUTPUT='%s'\n" "${LAST_OUTPUT//\'/\'\\\'\'}" >> "$CONFIG_FILE"
 fi
 # <=====================================================================>
 #  Interactive Mode Selection

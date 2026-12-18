@@ -49,7 +49,7 @@ MOCK_CMDS=(
 # <======================================================>
 mock_command() {
     local cmd="$1"
-    eval "function ${cmd}() { output \"[MOCK] <${cmd}> $@\" YELLOW; return 0; }"
+    eval "function ${cmd}() { output \"[MOCK] <${cmd}> \$*\" YELLOW; return 0; }"
 }
 # <======================================================>
 #  Setup the environment with mocks
@@ -70,8 +70,10 @@ prepare_script() {
     local content
     # Read file content
     content="$(cat "$file")"
-    # Make all paths pointing to libs relative
-    echo "${content//"/usr/local/lib/"/"${LIB_DIR}/"}"
+    # Make all paths pointing to libs absolute to local LIB_DIR
+    content="${content//\/usr\/local\/lib\//${LIB_DIR}/}"
+    content="${content//\.\.\/lib\//${LIB_DIR}/}"
+    printf '%s' "$content"
 }
 # <======================================================>
 #  [Sequential] DevRun:

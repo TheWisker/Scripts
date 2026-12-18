@@ -50,18 +50,20 @@ link_files() {
         [[ -f "$file" ]] || continue
         # Link the file
         output "> Linking '${filename}'..." CYAN ! !
-        if sudo ln -sf "$file" "$target"; then
+        if sudo ln -sfn "$file" "$target"; then
             output " [OK]" GREEN !
         else
             output " [FAIL]" RED !
+            ERRORS=$((ERRORS + 1))
         fi
-        # Make executable if it is a binary script
-        if [[ "$type" == "binaries" ]]; then
+        # Make executable if it is a binary script and not already executable
+        if [[ "$type" == "binaries" && ! -x "$file" ]]; then
             output "> Setting +x permission for '${filename}'..." CYAN ! !
             if sudo chmod +x "$file"; then
                 output " [OK]" GREEN !
             else
                 output " [FAIL]" RED !
+                ERRORS=$((ERRORS + 1))
             fi
         fi
         output "" OFF !
@@ -74,6 +76,8 @@ link_files() {
 # <===========================================================>
 sudo_keepalive || _exit 1
 # <===========================================================>
+ERRORS=0
+# <===========================================================>
 #  Link binaries
 # <===========================================================>
 link_files "$BIN_PATH" "$DEST_BIN" "binaries"
@@ -84,7 +88,11 @@ link_files "$LIB_PATH" "$DEST_LIB" "libraries"
 # <===========================================================>
 link_files "${LIB_PATH}/xtractor" "${DEST_LIB}/xtractor" "Xtractor tools"
 # <===========================================================>
-output "Symlink operation finished successfully!" GREEN
-# <===========================================================>
-_exit 0
+if (( ERRORS == 0 )); then
+    output "Symlink operation finished successfully!" GREEN
+    _exit 0
+else
+    output "Symlink operation finished with ${ERRORS} error(s)!" RED
+    _exit 1
+fi
 # <===========================================================>

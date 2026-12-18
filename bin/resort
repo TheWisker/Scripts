@@ -41,15 +41,15 @@ fi
 # <====================================================>
 if [[ "$1" == "--move" ]]; then
     # Get file, destiny and relative root of file
-    file="$2" dest="$3" root="$4" undo_log="$5"
+    file="$2" dest="$3" root="${4%/}" undo_log="$5"
     # Get real destiny route
-    destpath="${dest}/${file#$root/}"
+    destpath="${dest}/${file#"$root"/}"
     # Create destiny directory
     mkdir -p "$(dirname "$destpath")"
-    # Move file to destiny without overwriting
-    if mv -n "$file" "$destpath"; then
-        # Log undo action: DEST|ORIG only if move succeeded
-        echo "${destpath}|${file}" >> "$undo_log"
+    # Move file to destiny without overwriting (skip logging if target exists)
+    if [[ ! -e "$destpath" ]] && mv -n "$file" "$destpath"; then
+        # Log undo action: DEST\x1fORIG only if move succeeded
+        printf '%s\x1f%s\n' "$destpath" "$file" >> "$undo_log"
     fi
     exit 0
 fi
@@ -57,18 +57,23 @@ fi
 #  Undo Call
 # <====================================================>
 if [[ "$1" == "--undo" ]]; then
-    undo_log="$2"
+    undo_log="$2" dir_keep="$3" dir_delete="$4"
     # Check if log is empty
     [ -s "$undo_log" ] || exit 0
     # Read last line
     last_action="$(tail -n 1 "$undo_log")"
-    dest="${last_action%|*}"
-    orig="${last_action#*|}"
+    dest="${last_action%$'\x1f'*}"
+    orig="${last_action#*$'\x1f'}"
     # Move back
     if [ -f "$dest" ]; then
+        mkdir -p "$(dirname "$orig")"
         mv -n "$dest" "$orig"
-        # Remove empty dir if we left one
-        rmdir -p "$(dirname "$dest")" 2>/dev/null
+        # Remove empty subdirs without deleting top-level keep/delete dirs
+        parent="$(dirname "$dest")"
+        while [[ "$parent" != "$dir_keep" && "$parent" != "$dir_delete" && "$parent" != "/" && "$parent" != "." ]]; do
+            rmdir "$parent" 2>/dev/null || break
+            parent="$(dirname "$parent")"
+        done
     fi
     # Remove last line from log
     sed -i '$d' "$undo_log"
@@ -125,7 +130,13 @@ fzflib_init "${IN_DIR}"
 # <====================================================>
 # We exclude the sort directories to prevent recursion loops
 # <====================================================>
-export FD_CMD="fd --type f --hidden --no-ignore --follow --exclude '${KEEP_NAME}' --exclude '${DELETE_NAME}' . '${IN_DIR}'"
+printf -v FD_CMD '%q ' fd --type f --hidden --no-ignore --follow --exclude "$KEEP_NAME" --exclude "$DELETE_NAME" . "$IN_DIR"
+export FD_CMD="${FD_CMD% }"
+printf -v Q_SELF '%q' "$0"
+printf -v Q_KEEP '%q' "$DIR_KEEP"
+printf -v Q_DEL '%q' "$DIR_DELETE"
+printf -v Q_IN '%q' "$IN_DIR"
+printf -v Q_UNDO '%q' "$UNDO_LOG"
 # <====================================================>
 #  Run FZF Loop
 # <====================================================>
@@ -153,7 +164,7 @@ eval "$FD_CMD" | fzf \
     --prompt '->_<> ' \
     --preview-window right:60% \
     --input-label '<< Input >>' \
-    --preview="$0 --preview {}" \
+    --preview="${Q_SELF} --preview {}" \
     --border-label '<< RESORT >>' \
     --header-label '<< Controls >>' \
     --tiebreak=length,pathname,begin \
@@ -164,9 +175,9 @@ eval "$FD_CMD" | fzf \
     --color 'preview-border:#5e5ebf,preview-label:#c0c0ff' \
     --bind "enter:execute-silent(xdg-open {} &>/dev/null &)" \
     --header "ENTER: Open | ^A: Keep | ^D: Delete | ^Z: Undo | ESC: Quit" \
-    --bind "ctrl-a:execute($0 --move {} '${DIR_KEEP}' '${IN_DIR}' '${UNDO_LOG}')+reload($FD_CMD)" \
-    --bind "ctrl-d:execute($0 --move {} '${DIR_DELETE}' '${IN_DIR}' '${UNDO_LOG}')+reload($FD_CMD)" \
-    --bind "ctrl-z:execute($0 --undo '${UNDO_LOG}')+reload($FD_CMD)" \
+    --bind "ctrl-a:execute(${Q_SELF} --move {} ${Q_KEEP} ${Q_IN} ${Q_UNDO})+reload(${FD_CMD})" \
+    --bind "ctrl-d:execute(${Q_SELF} --move {} ${Q_DEL} ${Q_IN} ${Q_UNDO})+reload(${FD_CMD})" \
+    --bind "ctrl-z:execute(${Q_SELF} --undo ${Q_UNDO} ${Q_KEEP} ${Q_DEL})+reload(${FD_CMD})" \
     --bind 'result:transform-list-label:[ -z "$FZF_QUERY" ] && echo "<< $FZF_MATCH_COUNT items >>" || echo "<< $FZF_MATCH_COUNT matches for [$FZF_QUERY] >>"'
 # <====================================================>
 #  Calculate Summary

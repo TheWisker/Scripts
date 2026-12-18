@@ -30,17 +30,19 @@ FSLABEL="$(basename -- "$(dirname -- "$TARGET")")"
 #  Get the value of a key for the current target
 # <======================================================>
 get_key() {
-    local key="$1" line value
-    # Enable extended globbing
+    local key="$1" line value was_extglob=0
+    # Enable extended globbing temporarily
+    shopt -q extglob && was_extglob=1
     shopt -s extglob
     # Locate line
-    line="$(grep -E "^${key}[[:space:]]*=" "$TARGET" | head -n1)" || return 1
+    line="$(grep -E "^${key}[[:space:]]*=" "$TARGET" | head -n1)" || { (( was_extglob )) || shopt -u extglob; return 1; }
     # Get value from line
     value="${line#*=}"
     # Remove leading spaces
     value="${value##+([ 	])}"
     # Remove trailing spaces
     value="${value%%+([ 	])}"
+    (( was_extglob )) || shopt -u extglob
     # Check if we got any value
     [[ -n "$value" ]] || return 1
     # Return value
@@ -49,6 +51,14 @@ get_key() {
 }
 # <======================================================>
 #  [Sequential] Usyncb:
+# <======================================================>
+#  Validate arguments
+# <======================================================>
+if [[ -z "$MODE" || -z "$TARGET" ]]; then
+    output "Usage: usyncb <once|daemon> <target>" RED
+    _exit 1
+fi
+[ -f "$TARGET" ] || { output "Target file '${TARGET}' not found!" RED; _exit 1; }
 # <======================================================>
 #  Change to the Target directory
 # <======================================================>
@@ -82,6 +92,10 @@ case "$MODE" in
             exec unison -batch -repeat watch+600 -retry 3 -maxthreads 2 "$TARGET"
         fi
         _exit 0
+        ;;
+    *)
+        output "Usage: usyncb <once|daemon> <target>" RED
+        _exit 1
         ;;
 esac
 # <======================================================>

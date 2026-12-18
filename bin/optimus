@@ -20,9 +20,13 @@ source "$(dirname "${BASH_SOURCE[0]}")/../lib/utils"
 # <===========================================================>
 #  [Sequential] Optimus:
 # <===========================================================>
-#  Redirect all output to systemd-cat for journaling
+#  Redirect all output to systemd-cat (and terminal if interactive)
 # <===========================================================>
-exec > >(systemd-cat -t optimus) 2>&1
+if [ -t 1 ] || [ -t 2 ]; then
+    exec > >(tee >(systemd-cat -t optimus)) 2>&1
+else
+    exec > >(systemd-cat -t optimus) 2>&1
+fi
 # <===========================================================>
 #  Switch on scope
 # <===========================================================>
@@ -78,8 +82,9 @@ case "$1" in
         #  PIP cache cleanup (>250MB)
         # <===================================================>
         if command -v pip &>/dev/null; then
-            pip_cache=$(pip cache dir)
-            if [ -d "$pip_cache" ] && [ $(du -sm "$pip_cache" | cut -f1) -gt 250 ]; then
+            pip_cache=$(pip cache dir 2>/dev/null)
+            pip_size=$(du -sm "$pip_cache" 2>/dev/null | cut -f1)
+            if [ -n "$pip_cache" ] && [ -d "$pip_cache" ] && [[ "$pip_size" =~ ^[0-9]+$ ]] && [ "$pip_size" -gt 250 ]; then
                 output "Purging PIP cache..." YELLOW
                 pip cache purge
             fi
@@ -88,8 +93,9 @@ case "$1" in
         #  NPM cache cleanup (>250MB)
         # <===================================================>
         if command -v npm &>/dev/null; then
-            npm_cache=$(npm config get cache)
-            if [ -d "$npm_cache" ] && [ $(du -sm "$npm_cache" | cut -f1) -gt 250 ]; then
+            npm_cache=$(npm config get cache 2>/dev/null)
+            npm_size=$(du -sm "$npm_cache" 2>/dev/null | cut -f1)
+            if [ -n "$npm_cache" ] && [ -d "$npm_cache" ] && [[ "$npm_size" =~ ^[0-9]+$ ]] && [ "$npm_size" -gt 250 ]; then
                 output "Purging NPM cache..." YELLOW
                 npm cache clean --force
             fi
@@ -99,7 +105,8 @@ case "$1" in
         # <===================================================>
         if command -v cargo &>/dev/null; then
             cargo_cache="${HOME}/.cargo/registry"
-            if [ -d "$cargo_cache" ] && [ $(du -sm "$cargo_cache" | cut -f1) -gt 250 ]; then
+            cargo_size=$(du -sm "$cargo_cache" 2>/dev/null | cut -f1)
+            if [ -d "$cargo_cache" ] && [[ "$cargo_size" =~ ^[0-9]+$ ]] && [ "$cargo_size" -gt 250 ]; then
                 output "Purging Cargo registry..." YELLOW
                 rm -fr "$cargo_cache"
             fi
@@ -134,18 +141,6 @@ case "$1" in
         output "Vacuuming system journal..." BLUE
         journalctl --vacuum-size=100M --vacuum-time=14d
         # <===================================================>
-        #  System cache cleanup
-        # <===================================================>
-        output "Cleaning system temporary files (/tmp)..." BLUE
-        find /tmp -type f -mtime +7 -delete
-        find /tmp -type d -empty -delete
-        # <===================================================>
-        #  Clean /var/tmp
-        # <===================================================>
-        output "Cleaning /var/tmp..." BLUE
-        find /var/tmp -type f -mtime +30 -delete
-        find /var/tmp -type d -empty -delete
-        # <===================================================>
         #  System cache cleanup with systemd
         # <===================================================>
         output "Running systemd-tmpfiles clean..." BLUE
@@ -177,6 +172,10 @@ case "$1" in
         # <===================================================>
         output "System optimization finished." GREEN
         # <===================================================>
+    ;;
+    *)
+        output "Usage: optimus <user|system>" RED
+        _exit 1
     ;;
 esac
 # <===========================================================>

@@ -82,10 +82,6 @@ LOCKFILE="/dev/shm/gamespark.active"
 # <==============================================================================>
 #  [Sequential] Gamespark:
 # <==============================================================================>
-#  Check dependencies
-# <==============================================================================>
-check_packages "gamemoderun:gamemode" "mangohud" "gamescope" "systemd-inhibit:systemd"
-# <==============================================================================>
 #  Abort if script is run as root
 # <==============================================================================>
 if [[ "$EUID" -eq 0 ]]; then
@@ -105,13 +101,19 @@ fi
 #  Get extra arguments, service control or anything else based on game
 # <==============================================================================>
 if [[ -f "$CONFPATH" && -n "$game" ]]; then
-    if grep -q "<#> ${game}" "$CONFPATH"; then
-        eval "$(sed -n '/^<#> '"${game}"'/,/^<#>/{//!p}' "$CONFPATH")"
+    if grep -Fxq "<#> ${game}" "$CONFPATH"; then
+        eval "$(awk -v target="<#> ${game}" '$0==target{f=1;next} /^<#>/{f=0} f' "$CONFPATH")"
     fi
 fi
 if [[ ${#GAMESCOPE_ARGS[@]} -eq 0 ]]; then
     GAMESCOPE_ARGS=(-f -w "$GAMESCOPE_W" -h "$GAMESCOPE_H" -W "$DISP_W" -H "$DISP_H")
 fi
+# <==============================================================================>
+#  Check dependencies
+# <==============================================================================>
+REQ_PKGS=("gamemoderun:gamemode" "mangohud" "systemd-inhibit:systemd")
+[[ "$GAMESCOPE" == 1 ]] && REQ_PKGS+=("gamescope")
+check_packages "${REQ_PKGS[@]}"
 # <==============================================================================>
 #  Get game run command properly
 # <==============================================================================>
@@ -124,6 +126,11 @@ done
 for arg in "${extra[@]}"; do
     cmd+=("$arg")
 done
+if [[ ${#cmd[@]} -eq 0 ]]; then
+    output "No game launch command provided. Aborting." RED
+    _exit 1
+fi
+[[ -z "$game" ]] && game="$(basename -- "${cmd[0]}")"
 # <==============================================================================>
 #  Create audit file directory if needed
 # <==============================================================================>
@@ -133,6 +140,8 @@ mkdir -p "$(dirname "$AUDITPATH")"
 # <==============================================================================>
 restore() {
     local rc=$?
+    [[ -n "${RESTORED:-}" ]] && return "$rc"
+    RESTORED=1
     [[ -n "${TAGGER_PID:-}" ]] && kill "$TAGGER_PID" 2>/dev/null || true
     rm -f "$LOCKFILE"
     # <==============================================================================>

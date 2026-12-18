@@ -41,7 +41,11 @@ mkthumbnail() {
     local cache_file="${FZFLIB_CACHE_DIR}/${hash}.jpg"
     if [ ! -f "$cache_file" ]; then
         # Get duration of the file in seconds
-        local duration=$(ffprobe -v error -show_entries format=duration -of default=noprint_wrappers=1:nokey=1 "$file")
+        local duration=$(ffprobe -v error -show_entries format=duration -of default=noprint_wrappers=1:nokey=1 "$file" 2>/dev/null)
+        # Validate numeric positive duration
+        if [[ -z "$duration" || "$duration" == "N/A" ]] || ! awk "BEGIN {exit !($duration > 0)}" < /dev/null; then
+            return 1
+        fi
         # Get percentage times using the duration
         read t1 t2 t3 t4 <<< $(echo "$duration" | awk '{printf "%.2f %.2f %.2f %.2f", $1*0.15, $1*0.25, $1*0.50, $1*0.85}')
         # Generate thumbnail and display it
@@ -80,7 +84,7 @@ thumbnail_warmer() {
         # Set lowest IO priority
         ionice -c 3 -p $$ >/dev/null 2>&1
         # Using fd list all videos in path and make thumbnails for them
-        fd --type f --no-ignore --absolute-path --color=never --follow -e mp4 -e mkv -e mov -e avi -e webm -e flv -e wmv -e mpg -e mpeg -e m4v -e ts -e mts -e 3gp -e ogv . "$search_path" | while read -r file; do
+        fd --type f --no-ignore --absolute-path --color=never --follow -e mp4 -e mkv -e mov -e avi -e webm -e flv -e wmv -e mpg -e mpeg -e m4v -e ts -e mts -e 3gp -e ogv . "$search_path" | while IFS= read -r file; do
             # Dead Man's Switch
             if ! kill -0 "$parent_pid" 2>/dev/null; then
                 exit 0
@@ -100,9 +104,10 @@ preview() {
     local file="$1"
     # Always clear last image
     [ -n "$KITTY_WINDOW_ID" ] && kitty +kitten icat --transfer-mode=memory --clear --stdin=no || true
-    # Get metadata of file
-    local mime="$(file --mime-type --brief "$file")"
-    local size=$(numfmt --to=iec-i --suffix=B --format="%.1f" $(stat -c%s "$file"))
+    # Get metadata of file (follow symlinks, fallback for broken symlinks)
+    local mime="$(file -L --mime-type --brief "$file" 2>/dev/null)"
+    [[ -z "$mime" || "$mime" == cannot* ]] && mime="$(file --mime-type --brief "$file")"
+    local size=$(numfmt --to=iec-i --suffix=B --format="%.1f" "$(stat -L -c%s "$file" 2>/dev/null || stat -c%s "$file" 2>/dev/null || echo 0)")
     local info_text="\033[1;34mTYPE:\033[0m ${mime} | \033[1;33mSIZE:\033[0m ${size}"
     # If its an image or video, we try to get extra metadata
     if [[ "$mime" == image/* ]]; then

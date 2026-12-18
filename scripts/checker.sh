@@ -51,13 +51,22 @@ check_syntax() {
         # Skip if not a regular file
         [[ -f "$file" ]] || continue
 
+        # Skip non-bash files (e.g. python/js helpers or extensionless libs without bash shebang)
+        local shebang
+        read -r shebang < "$file"
+        if [[ "$shebang" =~ ^#! ]] && [[ "$shebang" != *bash* && "$shebang" != */sh* ]]; then
+            continue
+        fi
+
         output '> Checking '"${filename}"'...' CYAN ! !
 
         # Check syntax without executing
-        if bash -n "$file" 2>/dev/null; then
+        local err_out
+        if err_out="$(bash -n "$file" 2>&1)"; then
             output ' [OK]' GREEN !
         else
             output ' [FAIL]' RED !
+            output "\n${err_out}" YELLOW !
             errors=$((errors + 1))
         fi
 

@@ -43,9 +43,17 @@ if [ ! -f "${LOCKFILE}" ]; then
     _exit 0
 fi
 # <=============================================================>
-#  Source variables directly from POSIX lockfile
+#  Parse variables safely from lockfile without executing shell code
 # <=============================================================>
-source "${LOCKFILE}"
+while IFS='=' read -r key val || [[ -n "$key" ]]; do
+    case "$key" in
+        FAILSAFE_DATE|FAILSAFE_RESTORED_FROM|FAILSAFE_BROKEN_SUBVOLUME|FAILSAFE_ROOT_DEVICE|FAILSAFE_MESSAGE)
+            val="${val#\"}"; val="${val%\"}"
+            val="${val#\'}"; val="${val%\'}"
+            printf -v "$key" '%s' "$val"
+            ;;
+    esac
+done < "${LOCKFILE}"
 # <=============================================================>
 #  Print interactive terminal report
 # <=============================================================>

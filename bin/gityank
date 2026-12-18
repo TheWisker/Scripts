@@ -31,13 +31,13 @@ update_repo() {
     source "${SCRIPT_DIR}/../lib/parallel"
     # Initialize worker
     worker_init
-    # Parse argument string "name|path|owner|dmask|fmask|hook|url|shallow"
-    IFS='|' read -r name path owner dmask fmask hook url shallow <<< "$1"
+    # Parse argument string delimited by unit separator (\x1f)
+    IFS=$'\x1f' read -r name path owner dmask fmask hook url shallow <<< "$1"
     # Initial status
     plog "Pending..." WHITE
-    # Only use sudo when target owner differs from current user
-    local git_prefix=()
-    [[ "$owner" != "$(id -un)" ]] && git_prefix=(sudo -u "$owner")
+    # Only use sudo when target owner is set and differs from current user
+    local git_prefix=() changed=0
+    [[ -n "$owner" && "$owner" != "$(id -un)" ]] && git_prefix=(sudo -u "$owner")
     # Clone if missing and URL is provided, otherwise pull updates
     if [ ! -d "$path" ]; then
         if [[ -z "$url" ]]; then
@@ -52,6 +52,7 @@ update_repo() {
         [[ "$shallow" == "1" ]] && clone_args=(--depth=1 --single-branch --no-tags)
         if output=$("${git_prefix[@]}" git clone "${clone_args[@]}" "$url" "$path" 2>&1); then
             pevent "[CLONED] '${name}' cloned successfully." GREEN
+            changed=1
         else
             pevent "[FAIL] '${name}' failed to clone!" RED
             plog "Failed!" RED
@@ -71,7 +72,11 @@ update_repo() {
             if [[ -n "$remote_head" && "$remote_head" == "$old_head" && "$commit_count" == "1" && -z "$tags" ]]; then
                 pevent "[OK] '${name}' is up to date." GREEN
             elif [[ -n "$remote_head" && "$remote_head" == "$old_head" ]]; then
-                [[ -n "$tags" ]] && "${git_prefix[@]}" git -C "$path" tag -d $tags >/dev/null 2>&1
+                if [[ -n "$tags" ]]; then
+                    local tag_list=()
+                    mapfile -t tag_list <<< "$tags"
+                    "${git_prefix[@]}" git -C "$path" tag -d "${tag_list[@]}" >/dev/null 2>&1
+                fi
                 if output=$("${git_prefix[@]}" bash -c 'printf "%s\n" "$1" > "$2"' _ "$old_head" "$path/.git/shallow" 2>&1 &&
                     "${git_prefix[@]}" git -C "$path" reflog expire --expire=all --all 2>&1 &&
                     "${git_prefix[@]}" git -C "$path" -c pack.window=0 gc --prune=now --quiet 2>&1); then
@@ -83,7 +88,11 @@ update_repo() {
                     return 1
                 fi
             else
-                [[ -n "$tags" ]] && "${git_prefix[@]}" git -C "$path" tag -d $tags >/dev/null 2>&1
+                if [[ -n "$tags" ]]; then
+                    local tag_list=()
+                    mapfile -t tag_list <<< "$tags"
+                    "${git_prefix[@]}" git -C "$path" tag -d "${tag_list[@]}" >/dev/null 2>&1
+                fi
                 if output=$("${git_prefix[@]}" git -C "$path" fetch --depth=1 --prune --no-tags origin 2>&1 &&
                     "${git_prefix[@]}" git -C "$path" reset --hard FETCH_HEAD 2>&1 &&
                     new_head=$("${git_prefix[@]}" git -C "$path" rev-parse HEAD 2>/dev/null) &&
@@ -94,6 +103,7 @@ update_repo() {
                         pevent "[OK] '${name}' is up to date." GREEN
                     else
                         pevent "[UPDATED] '${name}' pulled changes." GREEN
+                        changed=1
                     fi
                 else
                     pevent "[FAIL] '${name}' failed to update!" RED
@@ -109,6 +119,7 @@ update_repo() {
                 pevent "[OK] '${name}' is up to date." GREEN
             else
                 pevent "[UPDATED] '${name}' pulled changes." GREEN
+                changed=1
             fi
         else
             pevent "[FAIL] '${name}' failed to update!" RED
@@ -118,28 +129,31 @@ update_repo() {
         fi
     fi
 
-    plog "Permissions..." CYAN
+    # Apply ownership and permission masks only when repository changed
+    if (( changed == 1 )); then
+        plog "Permissions..." CYAN
 
-    # Ensure permissions (only root can chown across users)
-    if [[ "$EUID" -eq 0 ]]; then
-        if ! chown -R "${owner}:${owner}" "$path"; then
-            pevent "[WARN] '${name}' chown failed." YELLOW
+        # Ensure permissions (only root can chown across users)
+        if [[ "$EUID" -eq 0 && -n "$owner" ]]; then
+            if ! chown -R "${owner}:${owner}" "$path"; then
+                pevent "[WARN] '${name}' chown failed." YELLOW
+            fi
+        fi
+
+        if [[ -n "$dmask" ]]; then
+            find "$path" -type d -exec chmod "$dmask" {} +
+        fi
+
+        if [[ -n "$fmask" ]]; then
+            find "$path" -type f -exec chmod "$fmask" {} +
         fi
     fi
 
-    if [[ -n "$dmask" ]]; then
-        find "$path" -type d -exec chmod "$dmask" {} +
-    fi
-
-    if [[ -n "$fmask" ]]; then
-        find "$path" -type f -exec chmod "$fmask" {} +
-    fi
-
-    # Run Hooks
+    # Run Hooks (always, as hooks are idempotent)
     if [[ -n "$hook" && "$hook" != "none" ]]; then
         plog "Running hook..." MAGENTA
         pevent "[HOOK] Executing hook for '${name}'..." YELLOW
-        if (cd "$path" && eval "$hook") > /dev/null 2>&1; then
+        if (cd "$path" && "${git_prefix[@]}" bash -c "$hook") > /dev/null 2>&1; then
             pevent "[HOOK] '${name}' hook executed." GREEN
         else
             pevent "[HOOK] '${name}' hook failed!" RED
@@ -181,6 +195,7 @@ done
 declare -A SHALLOW
 case "$MODE" in
     user)
+        [ -f "${HOME}/.config/gityank.conf" ] || { output "Config '${HOME}/.config/gityank.conf' not found!" RED; _exit 1; }
         source "${HOME}/.config/gityank.conf"
         ;;
     system)
@@ -188,6 +203,7 @@ case "$MODE" in
             output "System mode must be run as root!" RED
             _exit 1
         fi
+        [ -f "/etc/gityank.conf" ] || { output "Config '/etc/gityank.conf' not found!" RED; _exit 1; }
         source "/etc/gityank.conf"
         ;;
     *)
@@ -223,8 +239,8 @@ for name in "${!REPOS[@]}"; do
     url="${URL[$name]:-}"
     shallow="${SHALLOW[$name]:-0}"
 
-    # Prepare argument string
-    arg="${name}|${path}|${owner}|${dmask}|${fmask}|${hook}|${url}|${shallow}"
+    # Prepare argument string delimited by unit separator (\x1f)
+    arg="${name}"$'\x1f'"${path}"$'\x1f'"${owner}"$'\x1f'"${dmask}"$'\x1f'"${fmask}"$'\x1f'"${hook}"$'\x1f'"${url}"$'\x1f'"${shallow}"
     printf "%s\0" "$arg"
     ((count++))
 done | xargs -0 -P "$PARALLEL_JOBS" -I {} bash -c 'update_repo "$1"' _ "{}" &
@@ -234,6 +250,8 @@ PID=$!
 #  Monitor Progress
 # <==========================================================>
 monitor "$PID"
+RC=0
+wait "$PID" || RC=1
 # <==========================================================>
 #  Final Notification
 # <==========================================================>
@@ -243,5 +261,5 @@ else
     notify "Gityank" "system-software-update" "Update Complete" "Processed ${count} repositories."
 fi
 # <==========================================================>
-_exit 0
+_exit "$RC"
 # <==========================================================>

@@ -172,7 +172,16 @@ start_spinner 'Querying local package database'
 mapfile -t packages < <(pacman -Qq)
 stop_spinner
 # Load and compile integrity whitelist
-mapfile -t integrity_rules < <(grep -vE '^\s*(#|$)' "$WHITELIST_INTEGRITY")
+mapfile -t raw_integrity_rules < <(grep -vE '^\s*(#|$)' "$WHITELIST_INTEGRITY")
+integrity_rules=()
+for rule in "${raw_integrity_rules[@]}"; do
+    [[ "" =~ $rule ]]
+    if [[ $? -eq 2 ]]; then
+        output "Invalid integrity whitelist regex skipped: ${rule}" YELLOW
+    else
+        integrity_rules+=("$rule")
+    fi
+done
 integrity_filter="$(IFS='|'; echo "${integrity_rules[*]}")"
 # Set fallback regex if empty to avoid matching everything and filtering it all
 [[ -z "$integrity_filter" ]] && integrity_filter='^\b$'
@@ -181,25 +190,11 @@ total=${#packages[@]}; count=0; percentage=0; last=-1
 # Declare issues array
 integrity_issues=()
 # Start visual spinner
-start_spinner 'Auditing root filesystem against Pacman trust registry [0%]'
-# Loop through all installed packages
-for pkg in "${packages[@]}"; do
-    # Evaluate package strict modifications, filtering against the whitelist
-    while IFS= read -r issue; do
-        # Append to array if the line is not empty
-        [[ -n "$issue" ]] && integrity_issues+=("$issue")
-    done < <(pacman -Qkk "$pkg" 2>&1 | grep -iE '(mismatch|missing)' | grep -vE "$integrity_filter")
-    # Increment processed counter
-    ((count++))
-    # Calculate current percentage
-    percentage=$(( (count * 100) / total ))
-    # Update spinner only if percentage has increased
-    if [[ $percentage -gt $last ]]; then
-        stop_spinner
-        start_spinner "Auditing root filesystem against Pacman trust registry [${percentage}%]"
-        last=$percentage
-    fi
-done
+start_spinner 'Auditing root filesystem against Pacman trust registry'
+# Evaluate strict package modifications in a single batched pass
+while IFS= read -r issue; do
+    [[ -n "$issue" ]] && integrity_issues+=("$issue")
+done < <(LC_ALL=C pacman -Qkk 2>&1 | grep -iE '(mismatch|missing)' | grep -vE "$integrity_filter")
 # Stop visual spinner
 stop_spinner
 # Check if issues array has elements
@@ -247,8 +242,22 @@ start_spinner 'Locating executables'
 mapfile -d '' files < <(find "${CRITICAL_PATHS[@]}" -type f -executable -print0 2>/dev/null)
 stop_spinner
 # Load and compile orphan whitelist
-mapfile -t orphan_rules < <(grep -vE '^\s*(#|$)' "$WHITELIST_ORPHAN")
+mapfile -t raw_orphan_rules < <(grep -vE '^\s*(#|$)' "$WHITELIST_ORPHAN")
+orphan_rules=()
+for rule in "${raw_orphan_rules[@]}"; do
+    [[ "" =~ $rule ]]
+    if [[ $? -eq 2 ]]; then
+        output "Invalid orphan whitelist regex skipped: ${rule}" YELLOW
+    else
+        orphan_rules+=("$rule")
+    fi
+done
 orphan_filter="$(IFS='|'; echo "${orphan_rules[*]}")"
+# Preload all package-owned paths for O(1) lookup
+declare -A owned_paths=()
+while IFS= read -r p; do
+    owned_paths["${p%/}"]=1
+done < <(pacman -Qlq 2>/dev/null)
 # Initialize percentage-related variables
 total=${#files[@]}; count=0; percentage=0; last=-1
 # Declare orphans array
@@ -260,7 +269,7 @@ for file in "${files[@]}"; do
     # Increment processed counter
     ((count++))
     # Calculate current percentage
-    percentage=$(( (count * 100) / total ))
+    (( total > 0 )) && percentage=$(( (count * 100) / total ))
     # Update spinner only if percentage has increased
     if [[ $percentage -gt $last ]]; then
         stop_spinner
@@ -270,7 +279,7 @@ for file in "${files[@]}"; do
     # Check against orphan whitelist to skip authorized files
     [[ -n "$orphan_filter" ]] && [[ "$file" =~ $orphan_filter ]] && continue
     # Check if the file belongs to any signed package in the local pacman db
-    if ! pacman -Qo "$file" &>/dev/null; then
+    if [[ -z "${owned_paths[$file]:-}" ]] && ! pacman -Qo "$file" &>/dev/null; then
         # Append to orphans array
         orphans+=("$file")
     fi
@@ -333,8 +342,25 @@ if [[ -n "$drift_index" ]]; then
     output 'Configuration drift detected!' RED
     # Get previous commit hash before committing
     prev_commit="$(git --git-dir="$GIT_DIR" --work-tree="$WORK_TREE" rev-parse --short HEAD)"
-    # Extract diff of the staged changes
-    drift_diff="$(git --git-dir="$GIT_DIR" --work-tree="$WORK_TREE" diff --cached)"
+    # Extract per-file diff with sensitive-file redaction and 100-line per-file cap
+    drift_diff=''
+    while IFS= read -r changed_file; do
+        [[ -z "$changed_file" ]] && continue
+        case "${changed_file,,}" in
+            *shadow*|*gshadow*|*sudoers*|*_key*|*.key|*.pem|*.p12|*.pfx|*ssl/private/*|*networkmanager/system-connections/*|*wireguard/*|*wpa_supplicant/*|*gnupg/*|*crypttab*|*password*|*secret*|*token*)
+                drift_diff+="# [REDACTED: ${changed_file} (sensitive file)]"$'\n'
+                ;;
+            *)
+                file_diff="$(git --git-dir="$GIT_DIR" --work-tree="$WORK_TREE" diff --cached -- "$changed_file")"
+                file_lines="$(wc -l <<< "$file_diff")"
+                if (( file_lines > 100 )); then
+                    drift_diff+="$(head -n 100 <<< "$file_diff")"$'\n'"# ... [truncated ${changed_file}: showing 100 of ${file_lines} lines]"$'\n'
+                else
+                    drift_diff+="${file_diff}"$'\n'
+                fi
+                ;;
+        esac
+    done < <(git --git-dir="$GIT_DIR" --work-tree="$WORK_TREE" diff --cached --name-only)
     # Commit the changes to establish the new baseline
     start_spinner 'Making commit for drift snapshot'
     git --git-dir="$GIT_DIR" --work-tree="$WORK_TREE" commit -m "Sentinel snapshot: $(date '+%Y-%m-%d %H:%M:%S')" &>/dev/null
@@ -378,8 +404,8 @@ if [[ $COMPROMISED -eq 1 ]]; then
     novacast glow "$REPORT_FILE" &>/dev/null || true
     # Print local compromised status
     output 'COMPROMISED' RED
-    # Pause and show report with glow
-    pause; glow -p "$REPORT_FILE"
+    # Pause and show report with glow if running interactively
+    [ -t 0 ] && { pause; glow -p "$REPORT_FILE"; }
     # Exit with error code
     _exit 1
 else

@@ -23,8 +23,9 @@ source "$(dirname "${BASH_SOURCE[0]}")/../lib/utils"
 EVENT="$1"
 FSLABEL="$2"
 MOUNTPOINT="$3"
-TRACKDIR="/tmp/unisond"
-trackfile="${TRACKDIR}/${FSLABEL}"
+TRACKDIR="${XDG_RUNTIME_DIR:-/run/user/${UID}}/unisond"
+SAFE_LABEL="${FSLABEL//\//_}"
+trackfile="${TRACKDIR}/${SAFE_LABEL}"
 # <=========================================================>
 #  [Functional] Usbmnt:
 # <=========================================================>
@@ -32,11 +33,11 @@ trackfile="${TRACKDIR}/${FSLABEL}"
 # <=========================================================>
 clean_trash() {
     for trash_dir in "$MOUNTPOINT"/.Trash-*; do
-        [ -d "$trash_dir" ] || continue
+        [ -d "${trash_dir}/files" ] || continue
         # Remove old trashed items
         find "${trash_dir}/files" -mindepth 1 -maxdepth 1 -mtime +30 -print0 | while IFS= read -r -d '' file; do
-            rm -fr "$file"
-            rm -f "${trash_dir}/info/$(basename "$file").trashinfo" 2> /dev/null
+            rm -fr -- "$file"
+            rm -f -- "${trash_dir}/info/$(basename "$file").trashinfo" 2> /dev/null
         done
         # Remove trash if empty
         if [ -z "$(ls -A "${trash_dir}/files" 2>/dev/null)" ]; then

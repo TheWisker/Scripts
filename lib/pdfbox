@@ -17,7 +17,7 @@
 # <===================================================>
 from re import Match
 from typing import Never, cast
-import sys, os, subprocess, re
+import sys, os, subprocess, re, tempfile
 # <===================================================>
 import tkinter as tk
 from tkinter import ttk
@@ -37,7 +37,7 @@ def get_total_pages(file: str) -> int:
 #  Render specific PDF page to ppm and load it
 # <===================================================>
 def load_page(page_num: int) -> None:
-    global photo, height, current_page, final_coords, rect_id
+    global photo, width, height, current_page, final_coords, rect_id
     # Set current page globally
     current_page = page_num
     final_coords = ''
@@ -57,9 +57,10 @@ def load_page(page_num: int) -> None:
     if not os.path.exists(tmp_img_path): sys.exit(1)
     # Load temp image into a widget
     photo = tk.PhotoImage(file=tmp_img_path)
+    width = photo.width()
     height = photo.height()
     # Configure canvas to show PDF page
-    _ = canvas.config(width=photo.width(), height=height)
+    _ = canvas.config(width=width, height=height, scrollregion=(0, 0, width, height))
     _ = canvas.itemconfig(img_on_canvas, image=photo)
     # Update label and buttons states
     _ = page_label.config(text=f'Page {current_page} of {total_pages}')
@@ -87,8 +88,9 @@ def accept_selection() -> None:
 # <===================================================>
 def on_press(event: tk.Event) -> None:
     global start_x, start_y, rect_id, final_coords
-    # Store start coordinate globally
-    start_x, start_y = event.x, event.y
+    # Store clamped start coordinate globally
+    start_x = max(0, min(width, int(canvas.canvasx(event.x))))
+    start_y = max(0, min(height, int(canvas.canvasy(event.y))))
     # Remove selection if any
     if rect_id:  canvas.delete(rect_id)
     # Create selection
@@ -100,16 +102,20 @@ def on_press(event: tk.Event) -> None:
 #  Mouse Event: Drag boundaries
 # <===================================================>
 def on_drag(event: tk.Event) -> None:
-    # Update selection coordinates
-    canvas.coords(cast(int, rect_id), start_x, start_y, event.x, event.y)
+    # Update selection coordinates clamped to page bounds
+    cur_x = max(0, min(width, int(canvas.canvasx(event.x))))
+    cur_y = max(0, min(height, int(canvas.canvasy(event.y))))
+    canvas.coords(cast(int, rect_id), start_x, start_y, cur_x, cur_y)
 # <===================================================>
 #  Mouse Event: Finalize boundaries & save coords
 # <===================================================>
 def on_release(event: tk.Event) -> None:
     global final_coords
+    cur_x = max(0, min(width, int(canvas.canvasx(event.x))))
+    cur_y = max(0, min(height, int(canvas.canvasy(event.y))))
     # Get sorted coordinates
-    x1, x2 = sorted([start_x, event.x])
-    y1_img, y2_img = sorted([start_y, event.y])
+    x1, x2 = sorted([start_x, cur_x])
+    y1_img, y2_img = sorted([start_y, cur_y])
     # Ignore accidental empty clicks
     if (x1 == x2) or (y1_img == y2_img): return
     # Compute real vertical coordinates relative to img
@@ -145,7 +151,8 @@ if len(sys.argv) != 2: sys.exit(1)
 #  Define global variables
 # <===================================================>
 pdf_path: str = sys.argv[1]
-tmp_img_path = '/tmp/pdfbox_coords.ppm'
+_fd, tmp_img_path = tempfile.mkstemp(suffix='.ppm', prefix='pdfbox_')
+os.close(_fd)
 total_pages: int = get_total_pages(pdf_path)
 # <===================================================>
 current_page = 1
@@ -153,6 +160,7 @@ photo: tk.PhotoImage | None = None
 rect_id: int | None = None
 start_x: int = 0
 start_y: int = 0
+width: int = 0
 height: int = 0
 final_coords: str = ''
 # <===================================================>
@@ -175,8 +183,14 @@ bottom_frame.pack(side='bottom', fill='x', pady=10)
 # <===================================================>
 #  Canvas Setup
 # <===================================================>
-canvas = tk.Canvas(canvas_frame, cursor='cross')
-canvas.place(relx=0.5, rely=0.5, anchor='center')
+vbar = ttk.Scrollbar(canvas_frame, orient='vertical')
+hbar = ttk.Scrollbar(canvas_frame, orient='horizontal')
+canvas = tk.Canvas(canvas_frame, cursor='cross', yscrollcommand=vbar.set, xscrollcommand=hbar.set)
+vbar.config(command=canvas.yview)
+hbar.config(command=canvas.xview)
+vbar.pack(side='right', fill='y')
+hbar.pack(side='bottom', fill='x')
+canvas.pack(side='left', fill='both', expand=True)
 img_on_canvas: int = canvas.create_image(0, 0, anchor='nw')
 # <===================================================>
 #  Widgets Population
