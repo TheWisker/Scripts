@@ -56,8 +56,10 @@ case "$1" in
     'on') enable_inhibit;;
     'off') disable_inhibit;;
     'toggle') is_active && disable_inhibit || enable_inhibit;;
+    'status') is_active && echo "Active (PID ${pid})" || echo "Inactive";;
+    '-h'|'--help') echo "Usage: caffine [on|off|toggle|status]"; exit 0;;
     '') ;;
-    *) echo "Usage: caffine [on|off|toggle]" >&2; exit 2;;
+    *) echo "Usage: caffine [on|off|toggle|status]" >&2; exit 2;;
 esac
 # <=======================================================>
 #  Exit with inhibitor state

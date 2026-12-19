@@ -36,12 +36,13 @@ update_repo() {
     # Initial status
     plog "Pending..." WHITE
     # Only use sudo when target owner is set and differs from current user
-    local git_prefix=() changed=0
+    local git_prefix=() changed=0 repo_status="Up-to-date"
     [[ -n "$owner" && "$owner" != "$(id -un)" ]] && git_prefix=(sudo -u "$owner")
     # Clone if missing and URL is provided, otherwise pull updates
     if [ ! -d "$path" ]; then
         if [[ -z "$url" ]]; then
             pevent "[SKIP] '${name}' path does not exist." YELLOW
+            [[ -n "${GITYANK_SUMMARY:-}" ]] && printf '%s\t%s\n' "$name" "Skipped" >> "$GITYANK_SUMMARY"
             worker_cleanup
             return 1
         fi
@@ -52,10 +53,11 @@ update_repo() {
         [[ "$shallow" == "1" ]] && clone_args=(--depth=1 --single-branch --no-tags)
         if output=$("${git_prefix[@]}" git clone "${clone_args[@]}" "$url" "$path" 2>&1); then
             pevent "[CLONED] '${name}' cloned successfully." GREEN
-            changed=1
+            changed=1; repo_status="Cloned"
         else
             pevent "[FAIL] '${name}' failed to clone!" RED
             plog "Failed!" RED
+            [[ -n "${GITYANK_SUMMARY:-}" ]] && printf '%s\t%s\n' "$name" "Failed" >> "$GITYANK_SUMMARY"
             worker_cleanup
             return 1
         fi
@@ -84,6 +86,7 @@ update_repo() {
                 else
                     pevent "[FAIL] '${name}' failed to prune!" RED
                     plog "Failed!" RED
+                    [[ -n "${GITYANK_SUMMARY:-}" ]] && printf '%s\t%s\n' "$name" "Failed" >> "$GITYANK_SUMMARY"
                     worker_cleanup
                     return 1
                 fi
@@ -103,11 +106,12 @@ update_repo() {
                         pevent "[OK] '${name}' is up to date." GREEN
                     else
                         pevent "[UPDATED] '${name}' pulled changes." GREEN
-                        changed=1
+                        changed=1; repo_status="Updated"
                     fi
                 else
                     pevent "[FAIL] '${name}' failed to update!" RED
                     plog "Failed!" RED
+                    [[ -n "${GITYANK_SUMMARY:-}" ]] && printf '%s\t%s\n' "$name" "Failed" >> "$GITYANK_SUMMARY"
                     worker_cleanup
                     return 1
                 fi
@@ -119,11 +123,12 @@ update_repo() {
                 pevent "[OK] '${name}' is up to date." GREEN
             else
                 pevent "[UPDATED] '${name}' pulled changes." GREEN
-                changed=1
+                changed=1; repo_status="Updated"
             fi
         else
             pevent "[FAIL] '${name}' failed to update!" RED
             plog "Failed!" RED
+            [[ -n "${GITYANK_SUMMARY:-}" ]] && printf '%s\t%s\n' "$name" "Failed" >> "$GITYANK_SUMMARY"
             worker_cleanup
             return 1
         fi
@@ -160,6 +165,7 @@ update_repo() {
         fi
     fi
 
+    [[ -n "${GITYANK_SUMMARY:-}" ]] && printf '%s\t%s\n' "$name" "$repo_status" >> "$GITYANK_SUMMARY"
     plog "Done" GREEN
     worker_cleanup
     return 0
@@ -172,22 +178,50 @@ export -f update_repo
 # <==========================================================>
 check_packages "git" "find:findutils" "xargs:findutils"
 # <==========================================================>
-#  Parse arguments (mode, jobs, --noconfirm)
+#  Usage helper
+# <==========================================================>
+usage() {
+    output "$(cat <<-EOF
+
+		Usage: gityank <user|system> [JOBS] [OPTIONS]
+
+		Options:
+		  -r, --repo <name>   Sync only specified repo (repeatable)
+		  -j, --jobs <N>      Number of parallel jobs (default: 4)
+		  -n, --noconfirm     Skip initial confirmation pause
+		  -h, --help          Show this help message
+		EOF
+    )" CYAN
+}
+# <==========================================================>
+#  Parse arguments (mode, jobs, -r/--repo, -j/--jobs, -n/--noconfirm)
 # <==========================================================>
 MODE=""
 PARALLEL_JOBS=""
 NOCONFIRM=0
-for arg in "$@"; do
-    case "$arg" in
-        --noconfirm) NOCONFIRM=1 ;;
+declare -A FILTER_REPOS=()
+while [[ "$#" -gt 0 ]]; do
+    case "$1" in
+        -n|--noconfirm) NOCONFIRM=1 ;;
+        -r|--repo)
+            [ -n "$2" ] || { output "Missing argument for ${1}" RED; _exit 1; }
+            FILTER_REPOS["$2"]=1; shift
+            ;;
+        -j|--jobs)
+            [ -n "$2" ] || { output "Missing argument for ${1}" RED; _exit 1; }
+            PARALLEL_JOBS="$2"; shift
+            ;;
+        -h|--help) usage; _exit 0 ;;
+        -*)        output "Unknown option: ${1}" RED; usage; _exit 1 ;;
         *)
             if [[ -z "$MODE" ]]; then
-                MODE="$arg"
+                MODE="$1"
             elif [[ -z "$PARALLEL_JOBS" ]]; then
-                PARALLEL_JOBS="$arg"
+                PARALLEL_JOBS="$1"
             fi
             ;;
     esac
+    shift
 done
 # <==========================================================>
 #  Get operation mode
@@ -228,9 +262,14 @@ parallel_init "$PARALLEL_JOBS"
 # <==========================================================>
 #  Execute updates in parallel
 # <==========================================================>
-# We construct the pipe-delimited string and pass it to xargs
+export GITYANK_SUMMARY="$(mktemp)"
+trap 'rm -f "$GITYANK_SUMMARY"' EXIT
+# We construct the unit-separator-delimited string and pass it to xargs
 count=0
 for name in "${!REPOS[@]}"; do
+    if [[ ${#FILTER_REPOS[@]} -gt 0 && -z "${FILTER_REPOS[$name]:-}" ]]; then
+        continue
+    fi
     path="${REPOS[$name]}"
     owner="${OWNER[$name]}"
     dmask="${DMASK[$name]}"
@@ -252,6 +291,21 @@ PID=$!
 monitor "$PID"
 RC=0
 wait "$PID" || RC=1
+# <==========================================================>
+#  Print Compact Summary
+# <==========================================================>
+if [ -s "$GITYANK_SUMMARY" ]; then
+    output "Summary:" PURPLE
+    while IFS=$'\t' read -r rname rstatus; do
+        case "$rstatus" in
+            Updated|Cloned) output "> ${rname}: ${rstatus}" GREEN !;;
+            Up-to-date)     output "> ${rname}: ${rstatus}" CYAN !;;
+            Skipped)        output "> ${rname}: ${rstatus}" YELLOW !;;
+            *)              output "> ${rname}: ${rstatus}" RED !;;
+        esac
+    done < <(sort "$GITYANK_SUMMARY")
+    output "" OFF !
+fi
 # <==========================================================>
 #  Final Notification
 # <==========================================================>

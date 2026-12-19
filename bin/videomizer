@@ -90,22 +90,26 @@ convert_video() {
     source "${SCRIPT_DIR}/../lib/utils"
     source "${SCRIPT_DIR}/../lib/parallel"
     local file="$1" in_dir="$2" out_dir="$3"
-    local cq="$4" code v_codec v_pix_fmt
+    local cq="$4" code v_codec v_pix_fmt a_codec
     # Override quality in VIDEO_OPTS and set HW_OPTS for possible changes
     local local_video_opts="${VIDEO_OPTS/-global_quality 115/-global_quality $cq}"
-    local local_hw_opts="$HW_OPTS"
+    local local_hw_opts="${HW_OPTS//\/dev\/dri\/renderD128/$DEVICE}"
+    local local_audio_opts="$AUDIO_OPTS"
     # Get filename
     local filename="$(basename "$file")"
-    # Construct output path
+    # Construct output and atomic partial paths
     local target_dir="${out_dir}/$(dirname "${file#"$in_dir"/}")"
     local target_file="${target_dir}/${filename%.*}${OUT_EXT}"
+    local part_file="${target_dir}/${filename%.*}_part${OUT_EXT}"
     # Initialize Worker (Acquire slot)
     worker_init
-    # Cleanup on early exit
-    trap 'rm -f "$target_file" 2>/dev/null; exit 1' INT TERM
+    # Cleanup partial file on early exit
+    trap 'rm -f "$part_file" 2>/dev/null; exit 1' INT TERM
     # Create directory structure if needed
     mkdir -p "$target_dir"
-    # Check for existing file
+    # Remove any stale partial encode from an interrupted run
+    rm -f "$part_file" 2>/dev/null
+    # Check for existing completed file
     if [ -f "$target_file" ]; then
         # Check if file has data
         if [ -s "$target_file" ]; then
@@ -119,28 +123,38 @@ convert_video() {
     fi
     # Notify of start
     pevent "[START] ${filename} Conversion (CQ: $cq)" BLUE
-    # Get codec and pixel format of file
+    # Get video codec, pixel format, and audio codec of file
     IFS=, read -r v_codec v_pix_fmt <<< "$(ffprobe -v error -select_streams v:0 -show_entries stream=codec_name,pix_fmt -of csv=p=0 "$file")"
+    a_codec="$(ffprobe -v error -select_streams a:0 -show_entries stream=codec_name -of csv=p=0 "$file" | head -n 1)"
+    # Warn if input is already AV1
+    if [[ "$v_codec" == "av1" ]]; then
+        pevent "[WARN] ${filename} is already AV1 (re-encoding)." YELLOW
+    fi
+    # Copy audio if requested or already Opus
+    if [[ "${COPY_AUDIO:-0}" -eq 1 || "$a_codec" == "opus" ]]; then
+        local_audio_opts="-c:a copy"
+    fi
     # Check if we are on H.264 10-bit (Hi10P, unsupported by GPU HW decode)
     if [[ "$v_codec" == "h264" && "$v_pix_fmt" == "yuv420p10le" ]]; then
         pevent "[WARNING] Detected H.264 10-bit. Using CPU for decoding (Hi10P unsupported in HW)." YELLOW
         # Disable HW decoding but initialize VA-API device so filters/encoder can still use the GPU
-        local_hw_opts="${local_hw_opts/-hwaccel vaapi -hwaccel_device \/dev\/dri\/renderD128 -hwaccel_output_format vaapi/-init_hw_device vaapi=va:\/dev\/dri\/renderD128 -filter_hw_device va}"
+        local_hw_opts="${local_hw_opts/-hwaccel vaapi -hwaccel_device $DEVICE -hwaccel_output_format vaapi/-init_hw_device vaapi=va:$DEVICE -filter_hw_device va}"
         # Upload CPU-decoded frames to VA-API VRAM before scale_vaapi
         local_video_opts="${local_video_opts/scale_vaapi=/format=p010,hwupload,scale_vaapi=}"
     fi
     # Set pipefail
     # Critical as to fail when ffmpeg fails even if while after doesnt fail
     set -o pipefail
-    # Execute FFmpeg
+    # Execute FFmpeg into partial file, then atomically rename on success
     # Pipe stderr to a loop that updates status using plog
-    if ffmpeg -n $local_hw_opts -err_detect ignore_err -fflags +genpts+igndts -i "$file" -max_muxing_queue_size 2048 -avoid_negative_ts make_zero -map 0 -map_metadata 0 -map_chapters 0 -map -0:v:1? -map -0:d? $local_video_opts $AUDIO_OPTS $SUB_OPTS $FONT_OPTS "$target_file" -v error -stats 2>&1 | tee -a "/tmp/videomizer_${SLOT_ID}.log" | \
+    if ffmpeg -y $local_hw_opts -err_detect ignore_err -fflags +genpts+igndts -i "$file" -max_muxing_queue_size 2048 -avoid_negative_ts make_zero -map 0 -map_metadata 0 -map_chapters 0 -map -0:v:1? -map -0:d? $local_video_opts $local_audio_opts $SUB_OPTS $FONT_OPTS -metadata "videomizer_cq=${cq}" "$part_file" -v error -stats 2>&1 | tee -a "/tmp/videomizer_${SLOT_ID}.log" | \
         while IFS= read -r -d $'\r' line; do plog "$line" WHITE; done; then
+        mv -f "$part_file" "$target_file"
         pevent "[DONE] ${filename} converted successfully!" GREEN
         code=0
     else
         pevent "[FAIL] ${filename} could not be converted!" RED
-        rm -f "$target_file"
+        rm -f "$part_file" "$target_file"
         code=1
     fi
     grep -vE '^(frame=|[[:space:]]*$)' "/tmp/videomizer_${SLOT_ID}.log" >> /tmp/videomizer.log 2>/dev/null
@@ -159,7 +173,7 @@ check_video() {
     local file="$1" code=0 v_codec v_pix_fmt
     local filename="$(basename "$file")"
     # Set HW_OPTS for possible changes
-    local local_hw_opts="$HW_OPTS"
+    local local_hw_opts="${HW_OPTS//\/dev\/dri\/renderD128/$DEVICE}"
     # Initialize Worker (Acquire slot)
     worker_init
     # Notify of start
@@ -170,7 +184,7 @@ check_video() {
     if [[ "$v_codec" == "h264" && "$v_pix_fmt" == "yuv420p10le" ]]; then
         pevent "[WARNING] Detected H.264 10-bit. Using CPU for decoding (Hi10P unsupported in HW)." YELLOW
         # Disable HW decoding but initialize VA-API device
-        local_hw_opts="${local_hw_opts/-hwaccel vaapi -hwaccel_device \/dev\/dri\/renderD128 -hwaccel_output_format vaapi/-init_hw_device vaapi=va:\/dev\/dri\/renderD128 -filter_hw_device va}"
+        local_hw_opts="${local_hw_opts/-hwaccel vaapi -hwaccel_device $DEVICE -hwaccel_output_format vaapi/-init_hw_device vaapi=va:$DEVICE -filter_hw_device va}"
     fi
     # Set pipefail
     # Critical as to fail when ffmpeg fails even if while after doesnt fail
@@ -238,6 +252,28 @@ process_stats() {
         SUGGESTIONS["$file"]=$suggest_cq
         SUGGESTIONS_EXIST=1
     fi
+    # Optionally measure perceptual quality via VMAF (10th-frame subsampling)
+    if [[ "${RUN_VMAF:-0}" -eq 1 ]]; then
+        local vmaf_out vmaf_score vmaf_cat vmaf_col
+        start_spinner "Computing VMAF for ${filename}"
+        vmaf_out="$(ffmpeg -hide_banner -nostdin -i "$target_file" -i "$file" -lavfi "[0:v][1:v]libvmaf=n_subsample=10:n_threads=$(nproc)" -f null - 2>&1)"
+        stop_spinner
+        vmaf_score="$(grep -oP 'VMAF score:\s*\K[0-9]+(\.[0-9]+)?' <<< "$vmaf_out" | tail -n 1)"
+        if [[ -n "$vmaf_score" ]]; then
+            if awk "BEGIN {exit !($vmaf_score >= 95.0)}" < /dev/null; then
+                vmaf_cat="Transparent"; vmaf_col="GREEN"
+            elif awk "BEGIN {exit !($vmaf_score >= 93.0)}" < /dev/null; then
+                vmaf_cat="Minimal Loss"; vmaf_col="CYAN"
+            elif awk "BEGIN {exit !($vmaf_score >= 90.0)}" < /dev/null; then
+                vmaf_cat="Noticeable"; vmaf_col="YELLOW"
+            else
+                vmaf_cat="Visible Loss"; vmaf_col="RED"
+            fi
+            output "\t[VMAF] ${filename}: ${vmaf_score} (${vmaf_cat})" "$vmaf_col" !
+        else
+            output "\t[VMAF] ${filename}: N/A" YELLOW !
+        fi
+    fi
 }
 # <=============================================================================>
 export -f convert_video
@@ -254,40 +290,82 @@ export -f check_video
 # <=============================================================================>
 check_packages "ffmpeg" "find:findutils" "xargs:findutils"
 # <=============================================================================>
-#  Check arguments
+#  Usage helper
 # <=============================================================================>
-if [[ "$1" == "--"* ]]; then
-    # Switch on flag argument
+usage() {
+    output "$(cat <<-EOF
+
+		Usage: videomizer [OPTIONS] [INPUT]
+
+		Options:
+		  -m, --mode <convert|verify>  Operation mode (default: convert)
+		  -v, --verify                 Shorthand for --mode verify
+		  -i, --input <path>           Input directory or file (default: '.')
+		  -o, --output <name>          Output directory name (default: 'out')
+		  -q, --cq <0-255>             Quality value 0-255 (default: 115)
+		  -e, --ext <ext>              Output container extension (default: mkv)
+		  -j, --jobs <N>               Parallel jobs (default: ${PARALLEL_JOBS})
+		  -d, --device <path>          VA-API render device (default: /dev/dri/renderD128)
+		      --copy-audio             Copy audio stream instead of re-encoding (auto for Opus)
+		      --vmaf                   Score output vs input with VMAF (10th-frame subsample)
+		      --no-verify              Skip post-conversion integrity check
+		  -y, --yes                    Unattended mode (skip confirmation pauses/prompts)
+		  -h, --help                   Show this help message
+		EOF
+    )" CYAN
+}
+# <=============================================================================>
+#  Parse CLI arguments (named flags + optional trailing INPUT)
+# <=============================================================================>
+OPMODE='CONVERT'
+INPUT=''
+OUT_NAME='out'
+CQ='115'
+EXT_NAME='mkv'
+export DEVICE='/dev/dri/renderD128'
+export COPY_AUDIO=0
+RUN_VMAF=0
+NO_VERIFY=0
+YES_MODE=0
+while [[ "$#" -gt 0 ]]; do
     case "$1" in
-        --verify) OPMODE='VERIFY';;
-        --convert) OPMODE='CONVERT';;
-        --help)
-            output "$(cat <<-EOF
-
-				Usage: videomizer [FLAG] [INPUT] [OUTPUT] [CQ] [EXT]
-
-				Arguments:
-				*[FLAG]   -> Operation mode flag (--verify | --convert). Default: --convert.
-				*[INPUT]  -> Input directory or file. Default: current dir.
-				*[OUTPUT] -> Output directory name. Default: 'out'.
-				*[CQ]     -> Quality (0-255). Default: 115.
-				*[EXT]    -> Output extension. Default: mkv.
-				EOF
-            )" CYAN
-            _exit 0
+        -m|--mode)
+            [ -n "$2" ] || { output "Missing argument for ${1}" RED; _exit 1; }
+            case "${2,,}" in
+                convert) OPMODE='CONVERT';;
+                verify)  OPMODE='VERIFY';;
+                *) output "Invalid mode '${2}'. Use: convert or verify." RED; _exit 1;;
+            esac
+            shift
             ;;
+        -v|--verify)   OPMODE='VERIFY';;
+        --convert)     OPMODE='CONVERT';;
+        -i|--input)    [ -n "$2" ] || { output "Missing argument for ${1}" RED; _exit 1; }; INPUT="$2"; shift;;
+        -o|--output)   [ -n "$2" ] || { output "Missing argument for ${1}" RED; _exit 1; }; OUT_NAME="$2"; shift;;
+        -q|--cq)       [ -n "$2" ] || { output "Missing argument for ${1}" RED; _exit 1; }; CQ="$2"; shift;;
+        -e|--ext)      [ -n "$2" ] || { output "Missing argument for ${1}" RED; _exit 1; }; EXT_NAME="${2#.}"; shift;;
+        -j|--jobs)     [ -n "$2" ] || { output "Missing argument for ${1}" RED; _exit 1; }; export PARALLEL_JOBS="$2"; shift;;
+        -d|--device)   [ -n "$2" ] || { output "Missing argument for ${1}" RED; _exit 1; }; export DEVICE="$2"; shift;;
+        --copy-audio)  export COPY_AUDIO=1;;
+        --vmaf)        RUN_VMAF=1;;
+        --no-verify)   NO_VERIFY=1;;
+        -y|--yes)      YES_MODE=1;;
+        -h|--help)     usage; _exit 0;;
+        -*)            output "Invalid option passed: '${1}'" RED; usage; _exit 1;;
         *)
-            output "Invalid argument passsed: '${1}'" RED
-            _exit 1
+            if [[ -z "$INPUT" ]]; then
+                INPUT="$1"
+            else
+                output "Unexpected positional argument: '${1}'" RED; usage; _exit 1
+            fi
             ;;
     esac
-    # Remove flag argument
     shift
-fi
+done
+INPUT="${INPUT:-.}"
 # <=============================================================================>
 #  Get Input Path (Directory or File)
 # <=============================================================================>
-INPUT="${1:-.}"
 if [ -d "$INPUT" ]; then
     SINGLE_FILE=0
     IN_DIR="$(cd "$INPUT" && pwd)"
@@ -300,15 +378,20 @@ else
     _exit 1
 fi
 # <=============================================================================>
+#  Validate Jobs
+# <=============================================================================>
+if ! [[ "$PARALLEL_JOBS" =~ ^[0-9]+$ ]] || (( PARALLEL_JOBS < 1 )); then
+    output "Jobs '$PARALLEL_JOBS' must be a positive integer!" RED
+    _exit 1
+fi
+# <=============================================================================>
 #  Get Output Directory
 # <=============================================================================>
 if [ "$OPMODE" != "VERIFY" ]; then
 # <=============================================================================>
-OUT_DIR="${IN_DIR}/${2:-out}"
+OUT_DIR="${IN_DIR}/${OUT_NAME}"
 # <=============================================================================>
 #  Get CQ and Validate It
-# <=============================================================================>
-CQ="${3:-115}"
 # <=============================================================================>
 if ! [[ "$CQ" =~ ^[0-9]+$ ]]; then
     output "CQ '$CQ' is not a valid integer number!" RED
@@ -322,7 +405,7 @@ fi
 # <=============================================================================>
 #  Get Output Extension
 # <=============================================================================>
-export OUT_EXT=".${4:-mkv}"
+export OUT_EXT=".${EXT_NAME}"
 # <=============================================================================>
 fi
 # <=============================================================================>
@@ -339,7 +422,7 @@ if [ "$OPMODE" == "VERIFY" ]; then
 output "Starting Videomizer Integrity Check..." PURPLE
 output "> Input:  ${IN_DIR}${FILENAME:+/$FILENAME}" CYAN !
 output "> Jobs: ${PARALLEL_JOBS}" CYAN
-pause
+(( YES_MODE )) || pause
 # <=============================================================================>
 #  Dashboard Setup
 # <=============================================================================>
@@ -391,13 +474,29 @@ fi
 # <=============================================================================>
 #  Start Processing
 # <=============================================================================>
+#  Pre-flight file count & size summary
+# <=============================================================================>
+PRE_COUNT=0
+PRE_BYTES=0
+if [ "$SINGLE_FILE" -eq 1 ]; then
+    PRE_COUNT=1
+    PRE_BYTES=$(stat -c %s "${IN_DIR}/${FILENAME}" 2>/dev/null || echo 0)
+else
+    while IFS= read -r -d '' pf; do
+        ((PRE_COUNT++))
+        pbytes=$(stat -c %s "$pf" 2>/dev/null || echo 0)
+        PRE_BYTES=$((PRE_BYTES + pbytes))
+    done < <(find "$IN_DIR" -type f \( -iname "*.mkv" -o -iname "*.mp4" -o -iname "*.avi" -o -iname "*.mov" \) -not -path "${OUT_DIR}/*" -print0)
+fi
+# <=============================================================================>
 output "Starting Videomizer Conversion..." PURPLE
 output "> Input:  ${IN_DIR}${FILENAME:+/$FILENAME}" CYAN !
+output "> Files:  ${PRE_COUNT} ($(numfmt --to=iec --suffix=B --format="%.2f" "$PRE_BYTES"))" CYAN !
 output "> Output: ${OUT_DIR}" CYAN !
-output "> Jobs: ${PARALLEL_JOBS}" CYAN !
-output "> EXT: ${OUT_EXT}" CYAN !
-output "> CQ: ${CQ}" CYAN
-pause
+output "> Jobs:   ${PARALLEL_JOBS}" CYAN !
+output "> EXT:    ${OUT_EXT}" CYAN !
+output "> CQ:     ${CQ}" CYAN
+(( YES_MODE )) || pause
 # <=============================================================================>
 #  Create Output Directory
 # <=============================================================================>
@@ -448,7 +547,7 @@ print_total_saved "Total space saved: "
 # <=============================================================================>
 #  Prompt for suggested re-runs
 # <=============================================================================>
-if [ "$SUGGESTIONS_EXIST" -eq 1 ]; then
+if [ "$SUGGESTIONS_EXIST" -eq 1 ] && (( ! YES_MODE )); then
     input opt "Do you want to re-run bigger files with suggested CQs? [y/N] " BLUE !
     if [[ "${opt,,}" == "y" ]]; then
         output "Re-running suggested conversions..." PURPLE
@@ -521,7 +620,15 @@ fi
 # <=============================================================================>
 #  Integrity Check
 # <=============================================================================>
-input opt "Do you want to verify the integrity of the output videos? [Y/n] " BLUE !
+if (( ! NO_VERIFY )); then
+    if (( YES_MODE )); then
+        opt="y"
+    else
+        input opt "Do you want to verify the integrity of the output videos? [Y/n] " BLUE !
+    fi
+else
+    opt="n"
+fi
 # <=============================================================================>
 if [[ "${opt,,}" != "n" ]]; then
     output "Starting video integrity check..." PURPLE
@@ -547,7 +654,7 @@ if [[ "${opt,,}" != "n" ]]; then
         fi
     else
         output "All checked files are healthy." GREEN
-        pause
+        (( YES_MODE )) || pause
     fi
 fi
 # <=============================================================================>

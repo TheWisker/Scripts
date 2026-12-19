@@ -37,6 +37,7 @@ PAGES_DIR="${CACHE_DIR}/pages"
 REMOTES="${CACHE_DIR}/remotes"
 TIMEOUT="${CACHE_DIR}/timeout"
 COOKIES_DIR="${CACHE_DIR}/cookies"
+LAST_CHECK_FILE="${CACHE_DIR}/last_check"
 # <=====================================================>
 #  [Functional] Webspy:
 # <=====================================================>
@@ -45,7 +46,22 @@ COOKIES_DIR="${CACHE_DIR}/cookies"
 init() {
     mkdir -p "$CACHE_DIR" "$LOCKS_DIR" "$PAGES_DIR" "$COOKIES_DIR"
     [ ! -f "$REMOTES" ] && touch "$REMOTES"
+    [ ! -f "$LAST_CHECK_FILE" ] && touch "$LAST_CHECK_FILE"
     return 0
+}
+# <=====================================================>
+#  Record and lookup last-checked status for a site ID
+# <=====================================================>
+record_check() {
+    local id="$1" state="$2" ts="$(date '+%H:%M:%S')"
+    grep -v "^${id}${SEPARATOR}" "$LAST_CHECK_FILE" > "${LAST_CHECK_FILE}.tmp" 2>/dev/null
+    printf '%s%s%s%s%s\n' "$id" "$SEPARATOR" "$ts" "$SEPARATOR" "$state" >> "${LAST_CHECK_FILE}.tmp"
+    mv "${LAST_CHECK_FILE}.tmp" "$LAST_CHECK_FILE"
+}
+get_last_check() {
+    local line
+    line="$(grep -m 1 "^${1}${SEPARATOR}" "$LAST_CHECK_FILE" 2>/dev/null)"
+    [[ -n "$line" ]] && echo "${line#*${SEPARATOR}}" | tr "$SEPARATOR" ' '
 }
 # <=====================================================>
 #  Hash a URL to get a unique ID
@@ -212,7 +228,7 @@ check_site() {
     cmd+=("$url")
     # Fetch page content
     local content
-    content="$("${cmd[@]}")" || return 1 # Fail silently (network error)
+    content="$("${cmd[@]}")" || { record_check "$id" "Error"; return 1; } # Fail silently (network error)
     # Filter with selector, if any
     if [[ "$selector" != "_" ]]; then
         content="$(echo "$content" | pup "$selector" 2>/dev/null)"
@@ -227,6 +243,7 @@ check_site() {
     fi
     # Compare new file with old file
     if ! cmp -s "$old_file" "$new_file"; then
+        record_check "$id" "Changed"
         touch "$lock_file"
         output "Dynamic <${url}>" RED !
         notify "WebSpy" "network-transmit-receive" "Change Detected" "Site: ${url}"
@@ -247,6 +264,7 @@ check_site() {
             rm -f "$lock_file"
         ) &
     else
+        record_check "$id" "Static"
         output "Static <${url}>" GREEN !
         # No change, cleanup
         rm -f "$new_file"
@@ -257,22 +275,24 @@ check_site() {
 #  Monitor Loop
 # <=====================================================>
 monitor() {
+    local once="${1:-0}" interval="${2:-}"
     # Remove leftovers
     rm -f "${LOCKS_DIR}"/*
-    local timeout="$(get_timeout)"
+    local timeout="${interval:-$(get_timeout)}"
     # Set trap to remove locks on exit
     trap 'rm -f "${LOCKS_DIR}"/*' EXIT
     # Set trap to manage forced termination
     trap 'stop_spinner; output "Stopping..." RED; _exit 0' INT TERM
-    output "Starting Monitor (${timeout}s)..." PURPLE
+    (( once )) && output "Running one-shot check..." PURPLE || output "Starting Monitor (${timeout}s)..." PURPLE
     while true; do
         stop_spinner
         while IFS="$SEPARATOR" read -r url selector cookies; do
             [ -z "$url" ] && continue
             check_site "$url" "$selector" "$cookies"
         done < "$REMOTES"
+        (( once )) && break
         start_spinner "Waiting"
-        sleep $timeout
+        sleep "$timeout"
     done
     return 0
 }
@@ -287,12 +307,31 @@ check_packages "curl" "pup" "delta" "fzf"
 # <=====================================================>
 init
 # <=====================================================>
-#  Check argument for skipping menu
+#  Parse CLI arguments for non-interactive commands
 # <=====================================================>
-if [ -n "$1" ]; then
+INTERVAL_OVERRIDE=""
+SUBCMD=""
+while [[ "$#" -gt 0 ]]; do
     case "$1" in
-        monitor) output "$TITLE" PURPLE; monitor;;
-        *) output "Invalid argument!" RED; _exit 1;;
+        -i|--interval) [ -n "$2" ] || { output "Missing argument for ${1}" RED; _exit 1; }; INTERVAL_OVERRIDE="$2"; shift;;
+        -h|--help)     output "Usage: webspy [monitor|check|list] [-i|--interval <sec>]" CYAN; _exit 0;;
+        monitor|check|list) SUBCMD="$1";;
+        *) output "Invalid argument: ${1}" RED; _exit 1;;
+    esac
+    shift
+done
+if [[ -n "$SUBCMD" ]]; then
+    case "$SUBCMD" in
+        monitor) output "$TITLE" PURPLE; monitor 0 "$INTERVAL_OVERRIDE";;
+        check)   output "$TITLE" PURPLE; monitor 1 "$INTERVAL_OVERRIDE";;
+        list)
+            while IFS="$SEPARATOR" read -r url selector cookies; do
+                [ -z "$url" ] && continue
+                last_info="$(get_last_check "$(get_id "$url")")"
+                output "> ${url} [selector=${selector}, cookies=${cookies}]${last_info:+ (${last_info})}" CYAN !
+            done < "$REMOTES"
+            output "" OFF !
+            ;;
     esac
     _exit 0
 fi
@@ -310,7 +349,8 @@ while true; do
     # <=====================================================>
     output "Current Entries ($(cat "$REMOTES" | wc -l)):" BLUE
     while IFS="$SEPARATOR" read -r url selector cookies; do
-        output "> Url<${url}> Selector<${selector}> Cookies<${cookies}>" BLUE !
+        last_info="$(get_last_check "$(get_id "$url")")"
+        output "> Url<${url}> Selector<${selector}> Cookies<${cookies}>${last_info:+ [${last_info}]}" BLUE !
     done < "$REMOTES"
     [ -s "$REMOTES" ] && output "" OFF !
     # <===================================== ================>

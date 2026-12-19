@@ -445,9 +445,11 @@ ask_command() {
                     SUFFIX=""
 
                     # Apply modifiers
+                    local clip_cmd="xclip -selection clipboard"
+                    command -v wl-copy &>/dev/null && clip_cmd="wl-copy"
                     [ $s_sudo -eq 1 ] && PREFIX="sudo ${PREFIX}"
                     [ $s_grep -eq 1 ] && SUFFIX="${SUFFIX} | grep -i <<_pattern_>>"
-                    [ $s_clip -eq 1 ] && SUFFIX="${SUFFIX} | xclip -selection clipboard"
+                    [ $s_clip -eq 1 ] && SUFFIX="${SUFFIX} | ${clip_cmd}"
 
                     clear
                     # Break out of 2 loops
@@ -474,7 +476,9 @@ ask_command() {
                 [[ "$SUFFIX" != *'grep -i'* ]] && SUFFIX="${SUFFIX} | grep -i <<_pattern_>>"
             elif [[ $opt == *\> ]]; then
                 opt="${opt::-1}"
-                [[ "$SUFFIX" != *'xclip -selection clipboard'* ]] && SUFFIX="${SUFFIX} | xclip -selection clipboard"
+                local clip_cmd="xclip -selection clipboard"
+                command -v wl-copy &>/dev/null && clip_cmd="wl-copy"
+                [[ "$SUFFIX" != *"${clip_cmd}"* ]] && SUFFIX="${SUFFIX} | ${clip_cmd}"
             fi
         done
 
@@ -518,11 +522,81 @@ run_section() {
     return 0
 }
 # <======================================================>
+#  Global search across all sections using FZF
+# <======================================================>
+global_search() {
+    command -v fzf &>/dev/null || { output "Global search requires 'fzf'." RED; return 1; }
+    local fzf_list="" s sec_text i cmd desc type
+    for (( s=0; s<${#SOPTIONS[@]}; s++ )); do
+        sec_text="$(get_section "$s")"
+        i=1
+        while true; do
+            cmd="$(get_entry "$sec_text" 'Command' $i)"
+            [[ -z "$cmd" ]] && break
+            desc="$(get_entry "$sec_text" 'Description' $i)"
+            type="$(get_entry "$sec_text" 'Type' $i)"
+            fzf_list+="${s}|${i}|[${SOPTIONS[$s]}] [${TYPE_REPRS[$type]}] ${desc} (${cmd})"$'\n'
+            ((i++))
+        done
+    done
+    local s_sudo=0 s_grep=0 s_clip=0 header_str result key sel_sec sel_idx _
+    while true; do
+        header_str="^S ($( [ $s_sudo -eq 1 ] && output 'ON' GREEN ! ! || output 'OFF' RED ! ! )): Sudo Command"
+        header_str+=" | ^G ($( [ $s_grep -eq 1 ] && output 'ON' GREEN ! ! || output 'OFF' RED ! ! )): Grep Output"
+        header_str+=" | ^Y ($( [ $s_clip -eq 1 ] && output 'ON' GREEN ! ! || output 'OFF' RED ! ! )): Copy Output"
+        result="$( \
+            echo "${fzf_list%$'\n'}" | fzf \
+            --ansi --cycle --height=60% --color=dark --smart-case --padding 1,2 \
+            --pointer=">" --info=inline --scroll-off 3 --with-nth=3.. --layout=reverse \
+            --border=rounded --ghost 'Search All Sections' --delimiter="\|" \
+            --header="$header_str" --prompt="Global Search: " \
+            --input-label '<< Filter >>' --border-label '<< SysAdm: All >>' \
+            --expect=ctrl-s,ctrl-g,ctrl-y \
+            --color 'border:#555555,label:#dddddd' \
+            --color 'list-border:#4b6e54,list-label:#a3d9a5' \
+            --color 'input-border:#805555,input-label:#f4bbbb' \
+            --color 'header-border:#4a76a8,header-label:#a1c4f0' \
+        )"
+        [ $? -gt 0 ] && return 1
+        { read -r key; IFS='|' read -r sel_sec sel_idx _; } <<< "$result"
+        case "$key" in
+            "ctrl-s") s_sudo=$((1 - s_sudo)); continue;;
+            "ctrl-g") s_grep=$((1 - s_grep)); continue;;
+            "ctrl-y") s_clip=$((1 - s_clip)); continue;;
+        esac
+        if [[ -n "$sel_sec" && -n "$sel_idx" ]]; then
+            PREFIX="" SUFFIX=""
+            local clip_cmd="xclip -selection clipboard"
+            command -v wl-copy &>/dev/null && clip_cmd="wl-copy"
+            [ $s_sudo -eq 1 ] && PREFIX="sudo ${PREFIX}"
+            [ $s_grep -eq 1 ] && SUFFIX="${SUFFIX} | grep -i <<_pattern_>>"
+            [ $s_clip -eq 1 ] && SUFFIX="${SUFFIX} | ${clip_cmd}"
+            clear
+            run_command "$sel_sec" "$sel_idx"
+            return $?
+        fi
+    done
+}
+# <======================================================>
 #  [Sequential] Sysadm:
+# <======================================================>
+#  Parse CLI flags
+# <======================================================>
+START_SEARCH=0
+case "$1" in
+    -s|--search) START_SEARCH=1;;
+    -h|--help)   output "Usage: sysadm [-s|--search] [-h|--help]" CYAN; _exit 0;;
+    '') ;;
+    *)           output "Unknown option: ${1}" RED; _exit 1;;
+esac
 # <======================================================>
 #  Check dependencies
 # <======================================================>
 check_packages "fzf" "bat" "xclip" "sudo"
+if (( START_SEARCH )); then
+    global_search && pause
+    _exit 0
+fi
 # <======================================================>
 #  Main loop:
 # <======================================================>
@@ -538,12 +612,14 @@ while true; do
         output "> [$((i + 1))] ${SOPTIONS[$i]}" CYAN !
     done
     output "" CYAN !
+    output "> [/] Global Search" CYAN !
     output "> [0] Exit" CYAN
     # Read option
     input opt "Option: " BLUE
     # Switch on option
     case "$opt" in
         0) break;;
+        /) global_search && pause;;
         ''|*[!0-9]*) output "Invalid option '${opt}'!" YELLOW && pause;;
         *)
             if [ "$opt" -ge 1 ] && [ "$opt" -le "${#SOPTIONS[@]}" ]; then

@@ -201,22 +201,25 @@ run_listener() {
 # <=====================================================================>
 #  [Sequential] Xtractor:
 # <=====================================================================>
-#  Validate dependencies
+#  Check if profile passed, show help otherwise
 # <=====================================================================>
-check_packages "npm" "node" "xclip" "grep" "sed" "curl" "xvfb-run:xvfb"
-# <=====================================================================>
-#  Check if profile possed, show help otherwise
-# <=====================================================================>
-if [ -z "$1" ] || [[ "$1" == "--"* ]]; then
+if [ -z "$1" ] || [[ "$1" == "--"* || "$1" == "-h" ]]; then
     output "Usage: xtractor <profile> [Options]" CYAN
     output "Options:" CYAN !
+    output "-m, --mode <c|w|b>      Run mode directly (clipboard, worker, or both)" CYAN !
+    output "--list                  Show queue and history counts for profile" CYAN !
     output "--retry <link>          Mark the original URL of a processed link to be retried" CYAN !
     output "--blacklist <regex>     Set a regex to blacklist invalid URLs" CYAN !
     output "--quality <selector>    CSS Selector to click for video quality upgrade" CYAN !
-    output "--output <path>         Target download directory for JDownloader" CYAN
+    output "--output <path>         Target download directory for JDownloader" CYAN !
+    output "-h, --help              Show this help message" CYAN
     output "> Profiles store last used options." CYAN
-    _exit 1
+    [[ "$1" == "--help" || "$1" == "-h" ]] && _exit 0 || _exit 1
 fi
+# <=====================================================================>
+#  Validate dependencies
+# <=====================================================================>
+check_packages "npm" "node" "xclip" "grep" "sed" "curl" "xvfb-run:xvfb"
 # <=====================================================================>
 #  Print Title
 # <=====================================================================>
@@ -239,8 +242,15 @@ mkdir -p "$PROFILE_DIR"
 mkdir -p "$JD_WATCH_DIR"
 touch "$QUEUE_FILE" "$HISTORY_FILE" "$MAP_FILE"
 # <=====================================================================>
-#  Check for Retry Mode
+#  Check for List / Retry Mode
 # <=====================================================================>
+if [[ "$2" == "--list" ]]; then
+    output "Profile '${PROFILE_NAME}' stats:" PURPLE
+    output "> Queue:   $(wc -l < "$QUEUE_FILE") link(s)" CYAN !
+    output "> History: $(wc -l < "$HISTORY_FILE") link(s)" CYAN !
+    output "> Mapped:  $(wc -l < "$MAP_FILE") link(s)" CYAN
+    _exit 0
+fi
 if [[ "$2" == "--retry" ]]; then
     FAILED_LINK="$3"
     if [[ -z "$FAILED_LINK" ]]; then
@@ -281,13 +291,14 @@ setup_environment
 # Shift profile arg to parse options
 shift
 # Define variables
-ARG_BLACKLIST="" ARG_QUALITY="" ARG_OUTPUT=""
+ARG_BLACKLIST="" ARG_QUALITY="" ARG_OUTPUT="" MODE=""
 # Loop
 while [[ "$#" -gt 0 ]]; do
     case "$1" in
         --blacklist) [ -n "$2" ] || { output "Missing argument for ${1}" RED; _exit 1; }; ARG_BLACKLIST="$2"; shift;;
         --quality)   [ -n "$2" ] || { output "Missing argument for ${1}" RED; _exit 1; }; ARG_QUALITY="$2"; shift;;
         --output)    [ -n "$2" ] || { output "Missing argument for ${1}" RED; _exit 1; }; ARG_OUTPUT="$2"; shift;;
+        -m|--mode)   [ -n "$2" ] || { output "Missing argument for ${1}" RED; _exit 1; }; MODE="$2"; shift;;
         *) output "Unknown parameter: ${1}" RED; _exit 1;;
     esac
     shift
@@ -335,9 +346,9 @@ else
     printf "LAST_OUTPUT='%s'\n" "${LAST_OUTPUT//\'/\'\\\'\'}" >> "$CONFIG_FILE"
 fi
 # <=====================================================================>
-#  Interactive Mode Selection
+#  Interactive Mode Selection (unless -m/--mode was supplied)
 # <=====================================================================>
-input MODE "Select Mode: [C]lipboard | [W]orker | [B]oth >_ " GREEN !
+[ -z "$MODE" ] && input MODE "Select Mode: [C]lipboard | [W]orker | [B]oth >_ " GREEN !
 # <=====================================================================>
 #  Execution
 # <=====================================================================>

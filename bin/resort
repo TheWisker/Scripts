@@ -84,19 +84,49 @@ fi
 # <====================================================>
 check_packages "fd" "fzf" "xdg-open:xdg-utils" "glow" "eza" "pdftotext:poppler" "bsdtar:libarchive" "bat" "ffmpeg" "identify:imagemagick" "sed"
 # <====================================================>
+#  Usage helper
+# <====================================================>
+usage() {
+    output "$(cat <<-EOF
+
+		Usage: resort [OPTIONS] [INPUT_DIR] [KEEP_NAME] [DELETE_NAME]
+
+		Options:
+		  -k, --keep <name>     Keep directory name (default: keep)
+		  -d, --delete <name>   Delete directory name (default: delete)
+		  -h, --help            Show this help message
+		EOF
+    )" CYAN
+}
+# <====================================================>
+#  Parse CLI arguments
+# <====================================================>
+ARG_DIR=""
+KEEP_NAME=""
+DELETE_NAME=""
+POS_ARGS=()
+while [[ "$#" -gt 0 ]]; do
+    case "$1" in
+        -k|--keep)   [ -n "$2" ] || { output "Missing argument for ${1}" RED; _exit 1; }; KEEP_NAME="$2"; shift;;
+        -d|--delete) [ -n "$2" ] || { output "Missing argument for ${1}" RED; _exit 1; }; DELETE_NAME="$2"; shift;;
+        -h|--help)   usage; _exit 0;;
+        -*)          output "Unknown option: ${1}" RED; usage; _exit 1;;
+        *)           POS_ARGS+=("$1");;
+    esac
+    shift
+done
+ARG_DIR="${POS_ARGS[0]:-.}"
+KEEP_NAME="${KEEP_NAME:-${POS_ARGS[1]:-keep}}"
+DELETE_NAME="${DELETE_NAME:-${POS_ARGS[2]:-delete}}"
+# <====================================================>
 #  Get Input Path (Directory)
 # <====================================================>
-if [ -z "$1" ] || [ -d "$1" ]; then
-    IN_DIR="$(cd "${1:-.}" && pwd)"
+if [ -d "$ARG_DIR" ]; then
+    IN_DIR="$(cd "$ARG_DIR" && pwd)"
 else
-    output "Input directory '$1' is not valid!" RED
+    output "Input directory '$ARG_DIR' is not valid!" RED
     _exit 1
 fi
-# <====================================================>
-#  Sorting Directories Names
-# <====================================================>
-KEEP_NAME="${2:-keep}"
-DELETE_NAME="${3:-delete}"
 # <====================================================>
 #  Setup Sorting Directories & Undo Log
 # <====================================================>
@@ -174,7 +204,8 @@ eval "$FD_CMD" | fzf \
     --color 'header-border:#4a76a8,header-label:#a1c4f0' \
     --color 'preview-border:#5e5ebf,preview-label:#c0c0ff' \
     --bind "enter:execute-silent(xdg-open {} &>/dev/null &)" \
-    --header "ENTER: Open | ^A: Keep | ^D: Delete | ^Z: Undo | ESC: Quit" \
+    --bind 'ctrl-e:execute-silent(xdg-open "$(dirname {})" &>/dev/null &)' \
+    --header "ENTER: Open | ^E: Open Dir | ^A: Keep | ^D: Delete | ^Z: Undo | ESC: Quit" \
     --bind "ctrl-a:execute(${Q_SELF} --move {} ${Q_KEEP} ${Q_IN} ${Q_UNDO})+reload(${FD_CMD})" \
     --bind "ctrl-d:execute(${Q_SELF} --move {} ${Q_DEL} ${Q_IN} ${Q_UNDO})+reload(${FD_CMD})" \
     --bind "ctrl-z:execute(${Q_SELF} --undo ${Q_UNDO} ${Q_KEEP} ${Q_DEL})+reload(${FD_CMD})" \

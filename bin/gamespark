@@ -89,6 +89,26 @@ if [[ "$EUID" -eq 0 ]]; then
     _exit 1
 fi
 # <==============================================================================>
+#  Parse launcher override flags before G_<game> / command
+# <==============================================================================>
+MANGOHUD=1
+DRY_RUN=0
+CLI_NO_GAMESCOPE=0
+while [[ $# -gt 0 ]]; do
+    case "$1" in
+        --no-gamescope) CLI_NO_GAMESCOPE=1; shift;;
+        --no-mangohud)  MANGOHUD=0; shift;;
+        --dry-run)      DRY_RUN=1; shift;;
+        -h|--help)
+            output "Usage: gamespark [--no-gamescope] [--no-mangohud] [--dry-run] [G_<game>] <command...>" CYAN
+            _exit 0
+            ;;
+        --) shift; break;;
+        -*) output "Unknown option: ${1}" RED; _exit 1;;
+        *)  break;;
+    esac
+done
+# <==============================================================================>
 #  Checks if arguments were passed and if the first one starts with 'G_'
 # <==============================================================================>
 if [[ $# -gt 0 && $1 == G_* ]]; then
@@ -105,14 +125,16 @@ if [[ -f "$CONFPATH" && -n "$game" ]]; then
         eval "$(awk -v target="<#> ${game}" '$0==target{f=1;next} /^<#>/{f=0} f' "$CONFPATH")"
     fi
 fi
+(( CLI_NO_GAMESCOPE )) && GAMESCOPE=0
 if [[ ${#GAMESCOPE_ARGS[@]} -eq 0 ]]; then
     GAMESCOPE_ARGS=(-f -w "$GAMESCOPE_W" -h "$GAMESCOPE_H" -W "$DISP_W" -H "$DISP_H")
 fi
 # <==============================================================================>
 #  Check dependencies
 # <==============================================================================>
-REQ_PKGS=("gamemoderun:gamemode" "mangohud" "systemd-inhibit:systemd")
+REQ_PKGS=("gamemoderun:gamemode" "systemd-inhibit:systemd")
 [[ "$GAMESCOPE" == 1 ]] && REQ_PKGS+=("gamescope")
+[[ "$MANGOHUD" == 1 ]] && REQ_PKGS+=("mangohud")
 check_packages "${REQ_PKGS[@]}"
 # <==============================================================================>
 #  Get game run command properly
@@ -131,6 +153,14 @@ if [[ ${#cmd[@]} -eq 0 ]]; then
     _exit 1
 fi
 [[ -z "$game" ]] && game="$(basename -- "${cmd[0]}")"
+if (( DRY_RUN )); then
+    output "Gamespark Dry-Run:" PURPLE
+    output "> Game:      ${game}" CYAN !
+    output "> Gamescope: ${GAMESCOPE} (${GAMESCOPE_ARGS[*]})" CYAN !
+    output "> MangoHud:  ${MANGOHUD}" CYAN !
+    output "> Command:   ${cmd[*]}" CYAN
+    _exit 0
+fi
 # <==============================================================================>
 #  Create audit file directory if needed
 # <==============================================================================>
@@ -225,21 +255,15 @@ tag_game_windows() {
 # <==============================================================================>
 #  Run game
 # <==============================================================================>
-if [[ "$GAMESCOPE" == 1 ]]; then
-    systemd-inhibit \
-        --mode=block \
-        --who="Game Process" \
-        --why="Gaming Session" \
-        --what=idle:sleep \
-        gamemoderun gamescope "${GAMESCOPE_ARGS[@]}" -- mangohud "${cmd[@]}" &
-else
-    systemd-inhibit \
-        --mode=block \
-        --who="Game Process" \
-        --why="Gaming Session" \
-        --what=idle:sleep \
-        gamemoderun mangohud "${cmd[@]}" &
-fi
+launch_wrap=()
+[[ "$GAMESCOPE" == 1 ]] && launch_wrap+=(gamescope "${GAMESCOPE_ARGS[@]}" --)
+[[ "$MANGOHUD" == 1 ]] && launch_wrap+=(mangohud)
+systemd-inhibit \
+    --mode=block \
+    --who="Game Process" \
+    --why="Gaming Session" \
+    --what=idle:sleep \
+    gamemoderun "${launch_wrap[@]}" "${cmd[@]}" &
 GAME_PID=$!
 tag_game_windows "$GAME_PID" &
 TAGGER_PID=$!

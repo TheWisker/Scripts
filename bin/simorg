@@ -37,6 +37,54 @@ if [ "$1" == "--preview" ]; then
     preview "$2"; exit 0;
 fi
 # <==================================================>
+#  Usage helper
+# <==================================================>
+usage() {
+    output "$(cat <<-EOF
+
+		Usage: simorg [OPTIONS] [DIR] <image|video|audio> [SENSITIVITY]
+
+		Options:
+		  -d, --dir <path>           Target directory (default: current dir)
+		  -t, --type <type>          Scan type: image, video, or audio
+		  -s, --sensitivity <val>    Similarity threshold/preset
+		  -y, --yes                  Skip initial confirmation pause
+		  -h, --help                 Show this help message
+		EOF
+    )" CYAN
+}
+# <==================================================>
+#  Parse Arguments (named flags + smart positional fallback)
+# <==================================================>
+TARGET_DIR=""
+SCAN_TYPE=""
+SENSITIVITY=""
+YES_MODE=0
+POS_ARGS=()
+while [[ "$#" -gt 0 ]]; do
+    case "$1" in
+        -d|--dir)         [ -n "$2" ] || { output "Missing argument for ${1}" RED; _exit 1; }; TARGET_DIR="$2"; shift;;
+        -t|--type)        [ -n "$2" ] || { output "Missing argument for ${1}" RED; _exit 1; }; SCAN_TYPE="$2"; shift;;
+        -s|--sensitivity) [ -n "$2" ] || { output "Missing argument for ${1}" RED; _exit 1; }; SENSITIVITY="$2"; shift;;
+        -y|--yes)         YES_MODE=1;;
+        -h|--help)        usage; _exit 0;;
+        -*)               output "Unknown option: ${1}" RED; usage; _exit 1;;
+        *)                POS_ARGS+=("$1");;
+    esac
+    shift
+done
+if [[ ${#POS_ARGS[@]} -gt 0 ]]; then
+    if [[ -z "$SCAN_TYPE" && "${POS_ARGS[0]}" =~ ^(image|video|audio)$ ]]; then
+        SCAN_TYPE="${POS_ARGS[0]}"
+        SENSITIVITY="${SENSITIVITY:-${POS_ARGS[1]}}"
+    else
+        TARGET_DIR="${TARGET_DIR:-${POS_ARGS[0]}}"
+        SCAN_TYPE="${SCAN_TYPE:-${POS_ARGS[1]}}"
+        SENSITIVITY="${SENSITIVITY:-${POS_ARGS[2]}}"
+    fi
+fi
+TARGET_DIR="${TARGET_DIR:-$(pwd)}"
+# <==================================================>
 #  Print title
 # <==================================================>
 output "$TITLE" PURPLE
@@ -44,12 +92,6 @@ output "$TITLE" PURPLE
 #  Check dependencies
 # <==================================================>
 check_packages "czkawka-cli:czkawka" "jq" "fzf" "xdg-open:xdg-utils" "ffmpeg" "identify:imagemagick"
-# <==================================================>
-#  Parse Arguments
-# <==================================================>
-TARGET_DIR="${1:-$(pwd)}"
-SCAN_TYPE="${2}"
-SENSITIVITY="${3}"
 # <==================================================>
 #  Validate Inputs
 # <==================================================>
@@ -126,7 +168,7 @@ case "$SCAN_TYPE" in
     video) output "> Tolerance: ${SENSITIVITY}/20" CYAN;;
     audio) output "> Tolerance: ${SENSITIVITY}/10.0" CYAN;;
 esac
-pause
+(( YES_MODE )) || pause
 # <==================================================>
 #  Initialize Fzflib Environment
 # <==================================================>
@@ -294,7 +336,7 @@ if [[ "${opt,,}" == "y" ]]; then
     SIZE_DELETED="$(numfmt --to=iec --suffix=B --format="%.2f" $SIZE_DELETED)"
     output "\nCleanup complete! (${SIZE_DELETED})" GREEN
     notify "Simorg" "user-trash" "Cleanup Complete" "Deleted ${SIZE_DELETED}."
-    pause
+    (( YES_MODE )) || pause
 else
     output "Operation cancelled." YELLOW
 fi

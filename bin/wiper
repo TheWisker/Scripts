@@ -120,21 +120,63 @@ output "$TITLE" PURPLE
 # <=======================================>
 check_packages "fd" "fzf" "xdg-open:xdg-utils" "glow" "eza" "pdftotext:poppler" "bsdtar:libarchive" "bat" "ffmpeg" "du:coreutils" "identify:imagemagick"
 # <=======================================>
-#  Set search path
+#  Usage helper
 # <=======================================>
-SEARCH_PATH="${1:-$(pwd)}"
+usage() {
+    output "$(cat <<-EOF
+
+		Usage: wiper [OPTIONS] [PATH] [TARGETS_CSV]
+
+		Options:
+		  -p, --path <dir>           Target search path (default: current dir)
+		  -t, --targets <csv>        Override target patterns (comma-separated)
+		  -a, --add-target <csv>     Append target patterns to defaults
+		  -n, --dry-run              List matching targets and sizes without deleting
+		  -y, --yes                  Skip confirmation prompts
+		  -h, --help                 Show this help message
+		EOF
+    )" CYAN
+}
 # <=======================================>
-#  Optionally override targets
+#  Parse CLI arguments
 # <=======================================>
-if [ -n "$2" ]; then
-    IFS=',' read -r -a TARGETS <<< "$2"
+SEARCH_PATH=""
+TARGETS_OVERRIDE=""
+TARGETS_ADD=""
+DRY_RUN=0
+YES_MODE=0
+POS_ARGS=()
+while [[ "$#" -gt 0 ]]; do
+    case "$1" in
+        -p|--path)       [ -n "$2" ] || { output "Missing argument for ${1}" RED; _exit 1; }; SEARCH_PATH="$2"; shift;;
+        -t|--targets)    [ -n "$2" ] || { output "Missing argument for ${1}" RED; _exit 1; }; TARGETS_OVERRIDE="$2"; shift;;
+        -a|--add-target) [ -n "$2" ] || { output "Missing argument for ${1}" RED; _exit 1; }; TARGETS_ADD="$2"; shift;;
+        -n|--dry-run)    DRY_RUN=1;;
+        -y|--yes)        YES_MODE=1;;
+        -h|--help)       usage; _exit 0;;
+        -*)              output "Unknown option: ${1}" RED; usage; _exit 1;;
+        *)               POS_ARGS+=("$1");;
+    esac
+    shift
+done
+SEARCH_PATH="${SEARCH_PATH:-${POS_ARGS[0]:-$(pwd)}}"
+TARGETS_OVERRIDE="${TARGETS_OVERRIDE:-${POS_ARGS[1]}}"
+# <=======================================>
+#  Optionally override or append targets
+# <=======================================>
+if [ -n "$TARGETS_OVERRIDE" ]; then
+    IFS=',' read -r -a TARGETS <<< "$TARGETS_OVERRIDE"
+fi
+if [ -n "$TARGETS_ADD" ]; then
+    IFS=',' read -r -a extra_targets <<< "$TARGETS_ADD"
+    TARGETS+=("${extra_targets[@]}")
 fi
 # <=======================================>
 #  Output summary before running
 # <=======================================>
 output "Target path: ${SEARCH_PATH}" BLUE
 output "Target patterns: ${#TARGETS[@]} defined" BLUE
-pause
+(( YES_MODE || DRY_RUN )) || pause
 # <=======================================>
 #  Initialize Fzflib Environment
 # <=======================================>
@@ -157,8 +199,18 @@ trap '[[ -n $FD_PID ]] && kill -9 $FD_PID 2>/dev/null; rm -f "$CACHE_FILE" "$ERR
     fi
 ) &
 FD_PID=$!
-# <=======================================>
-#  Run selection
+    # Dry-run mode: print discovered items without interactive deletion
+    if (( DRY_RUN )); then
+        wait "$FD_PID" 2>/dev/null || true
+        if [ ! -s "$CACHE_FILE" ]; then
+            output "No matching items found." GREEN
+            _exit 0
+        fi
+        output "Dry-run matches (${SEARCH_PATH}):" PURPLE
+        cat "$CACHE_FILE"
+        output "\nTotal items: $(wc -l < "$CACHE_FILE")" CYAN
+        _exit 0
+    fi
 # <=======================================>
 #  > Filter Logic:
 #    - Input: streamed via tail from cache file (dynamic updates)
@@ -223,7 +275,9 @@ SELECTED_ITEMS="$( \
     --color 'preview-border:#5e5ebf,preview-label:#c0c0ff' \
     --bind "ctrl-s:reload(sort -rh \"${CACHE_FILE}\")+change-prompt(->_<S> )" \
     --bind "ctrl-r:reload(command cat \"${CACHE_FILE}\")+change-prompt(->_<> )" \
-    --header="TAB: Select | ENTER: Delete Selected | ^S: Sort | ^U: Unique | ^R: Reset" \
+    --bind 'ctrl-a:select-all' \
+    --bind 'ctrl-e:execute-silent(xdg-open "$(dirname {2})" &>/dev/null &)' \
+    --header="TAB: Select | ^A: All | ^E: Open Dir | ENTER: Delete | ^S: Sort | ^U: Unique | ^R: Reset" \
     --bind 'focus:+transform-preview-label:[ -n {2} ] && printf "<< Previewing [%s] >>" {2}' \
     --bind 'result:transform-list-label:[ -z "$FZF_QUERY" ] && echo "<< $FZF_MATCH_COUNT items >>" || echo "<< $FZF_MATCH_COUNT matches >>"' \
     --bind "ctrl-u:reload(sort -k2 \"${CACHE_FILE}\" | awk -F'\t' 'prev==\"\" || index(\$2, prev \"/\") != 1 {print; prev=\$2}' | sort -rh)+change-prompt(->_<U> )"
@@ -253,7 +307,11 @@ output "\nTotal items: ${#ITEMS_TO_DELETE[@]}" PURPLE
 # <=======================================>
 #  Prompt user to confirm deletion
 # <=======================================>
-input opt "Are you sure you want to PERMANENTLY delete these items? [y/N] " RED !
+if (( YES_MODE )); then
+    opt="y"
+else
+    input opt "Are you sure you want to PERMANENTLY delete these items? [y/N] " RED !
+fi
 # <=======================================>
 if [[ "${opt,,}" == "y" ]]; then
     SIZE_DELETED=0

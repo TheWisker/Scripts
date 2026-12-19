@@ -28,99 +28,159 @@ else
     exec > >(systemd-cat -t optimus) 2>&1
 fi
 # <===========================================================>
+#  Parse CLI options and scope
+# <===========================================================>
+DRY_RUN=0
+declare -A SKIP_STEPS=()
+MODE=""
+while [[ "$#" -gt 0 ]]; do
+    case "$1" in
+        -n|--dry-run) DRY_RUN=1;;
+        -s|--skip)
+            [ -n "$2" ] || { output "Missing argument for ${1}" RED; _exit 1; }
+            IFS=',' read -ra _skips <<< "$2"
+            for _s in "${_skips[@]}"; do SKIP_STEPS["${_s,,}"]=1; done
+            shift
+            ;;
+        -h|--help)
+            output "Usage: optimus <user|system> [-n|--dry-run] [-s|--skip <steps>]" CYAN
+            _exit 0
+            ;;
+        -*)
+            output "Unknown option: ${1}" RED
+            _exit 1
+            ;;
+        *)
+            MODE="$1"
+            ;;
+    esac
+    shift
+done
+should_run() { [[ -z "${SKIP_STEPS[${1,,}]:-}" ]]; }
+# <===========================================================>
 #  Switch on scope
 # <===========================================================>
-case "$1" in
+case "$MODE" in
     user)
         # <===================================================>
-        output "Starting User Optimization..." PURPLE
+        output "Starting User Optimization...$( (( DRY_RUN )) && echo ' [DRY-RUN]')" PURPLE
         # <===================================================>
         #  Compact notmuch's database
         # <===================================================>
-        if command -v notmuch &>/dev/null; then
+        if should_run notmuch && command -v notmuch &>/dev/null; then
             output "Compacting notmuch database..." BLUE
-            notmuch compact
+            (( DRY_RUN )) || notmuch compact
         fi
         # <===================================================>
         #  Clean user journal
         # <===================================================>
-        output "Vacuuming user journal..." BLUE
-        journalctl --user --vacuum-size=100M --vacuum-time=14d
+        if should_run journal; then
+            output "Vacuuming user journal..." BLUE
+            (( DRY_RUN )) && journalctl --user --disk-usage || journalctl --user --vacuum-size=100M --vacuum-time=14d
+        fi
         # <===================================================>
         #  User cache cleanup
         # <===================================================>
-        output "Cleaning user cache (~/.cache)..." BLUE
-        [ -d ~/.cache ] && find ~/.cache -type f -mtime +14 -delete
-        [ -d ~/.cache ] && find ~/.cache -type d -empty -delete
+        if should_run cache; then
+            output "Cleaning user cache (~/.cache)..." BLUE
+            if (( DRY_RUN )); then
+                [ -d ~/.cache ] && output "  Would remove $(find ~/.cache -type f -mtime +14 2>/dev/null | wc -l) old file(s)" CYAN
+            else
+                [ -d ~/.cache ] && find ~/.cache -type f -mtime +14 -delete
+                [ -d ~/.cache ] && find ~/.cache -type d -empty -delete
+            fi
+        fi
         # <===================================================>
         #  Trash cleanup
         # <===================================================>
-        output "Cleaning Trash..." BLUE
-        if [ -d ~/Trash ]; then
-            # Delete second-level directories and files in Trash older than 60 days
-            find ~/Trash -mindepth 2 -maxdepth 2 -mtime +60 -exec rm -rf {} +
-            # Delete empty directories in Trash
-            find ~/Trash -mindepth 2 -type d -empty -delete
+        if should_run trash; then
+            output "Cleaning Trash..." BLUE
+            if [ -d ~/Trash ]; then
+                if (( DRY_RUN )); then
+                    output "  Would remove $(find ~/Trash -mindepth 2 -maxdepth 2 -mtime +60 2>/dev/null | wc -l) old item(s)" CYAN
+                else
+                    # Delete second-level directories and files in Trash older than 60 days
+                    find ~/Trash -mindepth 2 -maxdepth 2 -mtime +60 -exec rm -rf {} +
+                    # Delete empty directories in Trash
+                    find ~/Trash -mindepth 2 -type d -empty -delete
+                fi
+            fi
         fi
         # <===================================================>
         #  Clean downloads folder
         # <===================================================>
-        output "Cleaning Downloads..." BLUE
-        if [ -d ~/Downloads ] && [ -d ~/Trash ]; then
-            mkdir -p ~/Trash/Downloads
-            # Move top-level directories and files older than 30 days to Trash/Downloads
-            find ~/Downloads -mindepth 1 -maxdepth 1 -mtime +30 -exec mv -nt ~/Trash/Downloads {} +
-            # Delete empty first-level directories in Downloads
-            find ~/Downloads -mindepth 1 -maxdepth 1 -type d -empty -delete
+        if should_run downloads; then
+            output "Cleaning Downloads..." BLUE
+            if [ -d ~/Downloads ] && [ -d ~/Trash ]; then
+                if (( DRY_RUN )); then
+                    output "  Would archive $(find ~/Downloads -mindepth 1 -maxdepth 1 -mtime +30 2>/dev/null | wc -l) old item(s)" CYAN
+                else
+                    mkdir -p ~/Trash/Downloads
+                    # Move top-level directories and files older than 30 days to Trash/Downloads
+                    find ~/Downloads -mindepth 1 -maxdepth 1 -mtime +30 -exec mv -nt ~/Trash/Downloads {} +
+                    # Delete empty first-level directories in Downloads
+                    find ~/Downloads -mindepth 1 -maxdepth 1 -type d -empty -delete
+                fi
+            fi
         fi
         # <===================================================>
         #  Font cache optimization
         # <===================================================>
-        output "Optimizing font cache..." BLUE
-        fc-cache -fv
+        if should_run fonts; then
+            output "Optimizing font cache..." BLUE
+            (( DRY_RUN )) || fc-cache -fv
+        fi
         # <===================================================>
         #  PIP cache cleanup (>250MB)
         # <===================================================>
-        if command -v pip &>/dev/null; then
+        if should_run pip && command -v pip &>/dev/null; then
             pip_cache=$(pip cache dir 2>/dev/null)
             pip_size=$(du -sm "$pip_cache" 2>/dev/null | cut -f1)
             if [ -n "$pip_cache" ] && [ -d "$pip_cache" ] && [[ "$pip_size" =~ ^[0-9]+$ ]] && [ "$pip_size" -gt 250 ]; then
-                output "Purging PIP cache..." YELLOW
-                pip cache purge
+                output "Purging PIP cache (${pip_size}MB)..." YELLOW
+                (( DRY_RUN )) || pip cache purge
             fi
         fi
         # <===================================================>
         #  NPM cache cleanup (>250MB)
         # <===================================================>
-        if command -v npm &>/dev/null; then
+        if should_run npm && command -v npm &>/dev/null; then
             npm_cache=$(npm config get cache 2>/dev/null)
             npm_size=$(du -sm "$npm_cache" 2>/dev/null | cut -f1)
             if [ -n "$npm_cache" ] && [ -d "$npm_cache" ] && [[ "$npm_size" =~ ^[0-9]+$ ]] && [ "$npm_size" -gt 250 ]; then
-                output "Purging NPM cache..." YELLOW
-                npm cache clean --force
+                output "Purging NPM cache (${npm_size}MB)..." YELLOW
+                (( DRY_RUN )) || npm cache clean --force
             fi
         fi
         # <===================================================>
         #  Cargo registry cleanup (>250MB)
         # <===================================================>
-        if command -v cargo &>/dev/null; then
+        if should_run cargo && command -v cargo &>/dev/null; then
             cargo_cache="${HOME}/.cargo/registry"
             cargo_size=$(du -sm "$cargo_cache" 2>/dev/null | cut -f1)
             if [ -d "$cargo_cache" ] && [[ "$cargo_size" =~ ^[0-9]+$ ]] && [ "$cargo_size" -gt 250 ]; then
-                output "Purging Cargo registry..." YELLOW
-                rm -fr "$cargo_cache"
+                output "Purging Cargo registry (${cargo_size}MB)..." YELLOW
+                (( DRY_RUN )) || rm -fr "$cargo_cache"
             fi
         fi
         # <===================================================>
         #  Micro editor backups cleanup
         # <===================================================>
-        output "Cleaning micro backups..." BLUE
-        [ -d ~/.config/micro/backups ] && find ~/.config/micro/backups -type f -mtime +60 -delete
+        if should_run micro; then
+            output "Cleaning micro backups..." BLUE
+            if (( DRY_RUN )); then
+                [ -d ~/.config/micro/backups ] && output "  Would remove $(find ~/.config/micro/backups -type f -mtime +60 2>/dev/null | wc -l) backup(s)" CYAN
+            else
+                [ -d ~/.config/micro/backups ] && find ~/.config/micro/backups -type f -mtime +60 -delete
+            fi
+        fi
         # <===================================================>
         #  Update desktop database
         # <===================================================>
-        output "Updating desktop database..." BLUE
-        update-desktop-database ~/.local/share/applications
+        if should_run desktop; then
+            output "Updating desktop database..." BLUE
+            (( DRY_RUN )) || update-desktop-database ~/.local/share/applications
+        fi
         # <===================================================>
         output "User optimization finished." GREEN
         # <===================================================>
@@ -129,52 +189,64 @@ case "$1" in
         # <===================================================>
         #  Check permissions
         # <===================================================>
-        if [[ "$EUID" -ne 0 ]]; then
+        if [[ "$EUID" -ne 0 ]] && (( ! DRY_RUN )); then
             output "System optimization must be run as root!" RED
             _exit 1
         fi
         # <===================================================>
-        output "Starting System Optimization..." PURPLE
+        output "Starting System Optimization...$( (( DRY_RUN )) && echo ' [DRY-RUN]')" PURPLE
         # <===================================================>
         #  Clean system journal
         # <===================================================>
-        output "Vacuuming system journal..." BLUE
-        journalctl --vacuum-size=100M --vacuum-time=14d
+        if should_run journal; then
+            output "Vacuuming system journal..." BLUE
+            (( DRY_RUN )) && journalctl --disk-usage || journalctl --vacuum-size=100M --vacuum-time=14d
+        fi
         # <===================================================>
         #  System cache cleanup with systemd
         # <===================================================>
-        output "Running systemd-tmpfiles clean..." BLUE
-        systemd-tmpfiles --clean
+        if should_run tmpfiles; then
+            output "Running systemd-tmpfiles clean..." BLUE
+            (( DRY_RUN )) || systemd-tmpfiles --clean
+        fi
         # <===================================================>
         #  Remove unused Flatpak runtimes
         # <===================================================>
-        if command -v flatpak &>/dev/null; then
+        if should_run flatpak && command -v flatpak &>/dev/null; then
             output "Pruning unused Flatpak runtimes..." YELLOW
-            flatpak uninstall --unused -y
+            (( DRY_RUN )) || flatpak uninstall --unused -y
         fi
         # <===================================================>
         #  Docker system prune
         # <===================================================>
-        if command -v docker &>/dev/null; then
+        if should_run docker && command -v docker &>/dev/null; then
             output "Pruning Docker system..." YELLOW
-            docker system prune -f
+            (( DRY_RUN )) && docker system df || docker system prune -f
         fi
         # <===================================================>
         #  Font cache optimization
         # <===================================================>
-        output "Optimizing system font cache..." BLUE
-        fc-cache -fv --system-only
+        if should_run fonts; then
+            output "Optimizing system font cache..." BLUE
+            (( DRY_RUN )) || fc-cache -fv --system-only
+        fi
         # <===================================================>
         #  Clean old logs for other apps
         # <===================================================>
-        output "Cleaning old logs in /var/log..." BLUE
-        find /var/log -type f -name "*.log" -mtime +60 -delete
+        if should_run logs; then
+            output "Cleaning old logs in /var/log..." BLUE
+            if (( DRY_RUN )); then
+                output "  Would remove $(find /var/log -type f -name "*.log" -mtime +60 2>/dev/null | wc -l) old log(s)" CYAN
+            else
+                find /var/log -type f -name "*.log" -mtime +60 -delete
+            fi
+        fi
         # <===================================================>
         output "System optimization finished." GREEN
         # <===================================================>
     ;;
     *)
-        output "Usage: optimus <user|system>" RED
+        output "Usage: optimus <user|system> [-n|--dry-run] [-s|--skip <steps>]" RED
         _exit 1
     ;;
 esac

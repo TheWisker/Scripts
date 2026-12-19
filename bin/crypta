@@ -1114,6 +1114,32 @@ mkdir -p "$SIGN_DIR"
 rm -f "$ERROR_FILE"
 touch "$REGISTRY"
 # <====================================================>
+#  Session cache for FSCrypt vaults and labels (cold start always scans fresh)
+# <====================================================>
+declare -A FSCRYPT_LABELS=()
+FSCRYPT_SCANNED=0
+# <====================================================>
+#  Direct CLI subcommands
+# <====================================================>
+if [[ -n "$1" ]]; then
+    case "$1" in
+        open)     open_vault || _exit 1; _exit 0;;
+        close)    close_vault || _exit 1; _exit 0;;
+        sign)     shift; sign_file "$@" || _exit 1; _exit 0;;
+        validate) shift; validate_signature "$@" || _exit 1; _exit 0;;
+        encrypt)  shift; encrypt_file "$@" || _exit 1; _exit 0;;
+        decrypt)  shift; decrypt_file "$@" || _exit 1; _exit 0;;
+        -h|--help)
+            output "Usage: crypta [open|close|sign|validate|encrypt|decrypt|-h|--help]" CYAN
+            _exit 0
+            ;;
+        *)
+            output "Unknown subcommand: ${1}" RED
+            _exit 1
+            ;;
+    esac
+fi
+# <====================================================>
 #  Main Loop
 # <====================================================>
 while true; do
@@ -1123,9 +1149,16 @@ while true; do
     # <====================================================>
     title
     # <====================================================>
-    #  Search for FSCrypt vaults
+    #  Search for FSCrypt vaults (cold start or invalidated by Refresh/+V/-V)
     # <====================================================>
-    fscrypt_scan
+    if (( ! FSCRYPT_SCANNED )); then
+        fscrypt_scan
+        FSCRYPT_LABELS=()
+        for dir in "${FSCRYPTS[@]}"; do
+            FSCRYPT_LABELS["$dir"]="$(lsblk -no LABEL "$(findmnt -no SOURCE -T "$dir" 2>/dev/null)" 2>/dev/null)"
+        done
+        FSCRYPT_SCANNED=1
+    fi
     # <====================================================>
     #  Print Status
     # <====================================================>
@@ -1136,7 +1169,13 @@ while true; do
         output '> ' BLUE ! !
         # Check if src exists, as it could be unmounted/deleted
         if [[ -d "$src" ]]; then
-            is_open gocryptfs "$dest" && output '[+] ' GREEN ! ! || output '[-] ' RED ! !
+            local_hash="$(echo -n "gocryptfs${id}${src}${dest}" | sha256sum | awk '{print $1}')"
+            local_lock="${XDG_RUNTIME_DIR:-/run/user/${UID}}/crypta_${local_hash}.lock"
+            if is_open gocryptfs "$dest"; then
+                [[ -f "$local_lock" ]] && output '[+ (auto)] ' GREEN ! ! || output '[+] ' GREEN ! !
+            else
+                output '[-] ' RED ! !
+            fi
         else
             output '[~] ' YELLOW ! !
         fi
@@ -1147,8 +1186,14 @@ while true; do
     output 'FSCrypt Vaults (' BLUE ! !; output "${#FSCRYPTS[@]}" CYAN ! !; output ')' BLUE
     for dir in "${FSCRYPTS[@]}"; do
         output '> ' BLUE ! !
-        is_open fscrypt "$dir" && output '[+] ' GREEN ! ! || output '[-] ' RED ! !
-        output "$(lsblk -no LABEL "$(findmnt -no SOURCE -T "$dir")")<$(basename "$dir")>: " BLUE ! !;
+        local_hash="$(echo -n "fscrypt${FSCRYPT_LABELS[$dir]}${dir}${dir}" | sha256sum | awk '{print $1}')"
+        local_lock="${XDG_RUNTIME_DIR:-/run/user/${UID}}/crypta_${local_hash}.lock"
+        if is_open fscrypt "$dir"; then
+            [[ -f "$local_lock" ]] && output '[+ (auto)] ' GREEN ! ! || output '[+] ' GREEN ! !
+        else
+            output '[-] ' RED ! !
+        fi
+        output "${FSCRYPT_LABELS[$dir]}<$(basename "$dir")>: " BLUE ! !;
         output "$(pretty_path "$dir")" CYAN !
     done
     [[ ${#FSCRYPTS[@]} -gt 0 ]] && output '' OFF !
@@ -1189,12 +1234,12 @@ while true; do
     input opt 'Select: ' YELLOW !
     # <====================================================>
     case "${opt,,}" in
-        r) ;;
+        r) FSCRYPT_SCANNED=0;;
         q) _exit 0;;
         *)
             case "${opt,,}" in
-                +v) create_vault;;
-                -v) remove_vault;;
+                +v) create_vault; FSCRYPT_SCANNED=0;;
+                -v) remove_vault; FSCRYPT_SCANNED=0;;
                 +s) add_signature;;
                 -s) remove_signature;;
                 +k) add_key;;

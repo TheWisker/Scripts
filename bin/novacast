@@ -1165,9 +1165,20 @@ sub_audio() {
     sub_run "playerctl ${cmd}"
 }
 # <=======================================================================>
+sub_hosts() {
+    local hosts=($(get_known_hosts))
+    [ ${#hosts[@]} -eq 0 ] && return 0
+    printf '%s\n' "${hosts[@]}"
+}
+# <=======================================================================>
 sub_logs() {
     check_packages 'bat'
-    local hosts=() logfiles=()
+    local lines='' hosts=() logfiles=()
+    if [[ "$1" == '-n' && -n "$2" ]]; then
+        lines="$2"
+    elif [[ "$1" == '--tail' ]]; then
+        lines='50'
+    fi
     # Get selected host or all hosts by default
     [ ${#TARGET_HOSTS[@]} -gt 0 ] && hosts=("${TARGET_HOSTS[@]}") || hosts=($(get_known_hosts) "$LOCALHOST")
     # Loop through selected hosts
@@ -1178,7 +1189,11 @@ sub_logs() {
     # Check if any log files found
     [ ${#logfiles[@]} -eq 0 ] && { output 'No logs found for selected hosts.' YELLOW; _exit 0; }
     # Cat files, then sort them chronologically and pipe them to bat to display
-    cat "${logfiles[@]}" 2>/dev/null | sort -k1,2 | bat --style=grid,numbers --color=always --paging=always
+    if [[ -n "$lines" ]]; then
+        cat "${logfiles[@]}" 2>/dev/null | sort -k1,2 | tail -n "$lines" | bat --style=grid,numbers --color=always --paging=always
+    else
+        cat "${logfiles[@]}" 2>/dev/null | sort -k1,2 | bat --style=grid,numbers --color=always --paging=always
+    fi
 }
 # <=======================================================================>
 sub_status() {
@@ -1495,7 +1510,8 @@ sub_help() {
     output '  ping                       ' BLUE ! !; output 'Get the time it takes for a command to get to the target host(s) and back. TTL is set to 5m by default.' CYAN !
     output '  audio <action>             ' BLUE ! !; output 'Control multimedia players on target host(s) (play, pause, play-pause, next, previous, and other playerctl commands).' CYAN !
     output '' OFF !
-    output '  logs                       ' BLUE ! !; output 'Print chronologically sorted logs of selected hosts. Shows all logs by default.' CYAN !
+    output '  hosts                      ' BLUE ! !; output 'List discovered remote hosts.' CYAN !
+    output '  logs [-n <N>|--tail]      ' BLUE ! !; output 'Print chronologically sorted logs of selected hosts. Shows all logs by default.' CYAN !
     output '  status                     ' BLUE ! !; output 'Show the current status and general information about the application.' CYAN !
     output '  network                    ' BLUE ! !; output 'Show detailed information about Syncthing and the syncronization status.' CYAN !
     output '  daemon                     ' BLUE ! !; output 'Start persistent inotifywait background monitor for inbox event spawning.' CYAN !
@@ -1596,6 +1612,7 @@ case "$SUBCOMMAND" in
     diff|delta) sub_diff "$@" || _exit 1;;
     ping)       sub_ping || _exit 1;;
     audio)      sub_audio "$@" || _exit 1;;
+    hosts)      sub_hosts || _exit 1;;
     logs)       sub_logs "$@" || _exit 1;;
     status)     sub_status || _exit 1;;
     network)    sub_network || _exit 1;;

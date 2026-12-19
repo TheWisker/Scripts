@@ -120,8 +120,9 @@ fuzzy_find() {
         --color 'preview-border:#5e5ebf,preview-label:#c0c0ff' \
         --bind 'enter:execute-silent(xdg-open {} &>/dev/null &)' \
         --bind 'ctrl-e:execute-silent(xdg-open "$(dirname {})" &>/dev/null &)' \
+        --bind 'ctrl-y:execute-silent(if command -v wl-copy &>/dev/null; then printf "%s\n" {+} | wl-copy; elif command -v xclip &>/dev/null; then printf "%s\n" {+} | xclip -selection clipboard; fi)' \
         --bind 'focus:+transform-preview-label:[ -n {} ] && printf "<< Previewing [%s] >>" {}' \
-        --header='ENTER: Open | ^E: Open Dir | TAB: Select | ^D: Delete | ESC: Continue | ^C: Exit' \
+        --header='ENTER: Open | ^E: Open Dir | ^Y: Copy | TAB: Select | ^D: Delete | ESC: Continue | ^C: Exit' \
         --bind "ctrl-d:execute(bash -c 'safe_delete \"\$1\" \"\$2\"' -- {} \"${CACHE_FILE}\")+reload(command cat \"${CACHE_FILE}\")" \
         --bind 'result:transform-list-label:[ -z "$FZF_QUERY" ] && echo "<< $FZF_MATCH_COUNT items >>" || echo "<< $FZF_MATCH_COUNT matches for [$FZF_QUERY] >>"'
     )"
@@ -145,12 +146,31 @@ fi
 # <======================================================>
 output "$TITLE" PURPLE
 # <======================================================>
-#  Print Info
+#  Parse CLI arguments
 # <======================================================>
-TARGET_DIR="${1:-$HOME}"
+NO_PAUSE=0
+TARGET_DIR=""
+while [[ "$#" -gt 0 ]]; do
+    case "$1" in
+        -n|--no-pause) NO_PAUSE=1;;
+        -h|--help)
+            output "Usage: fuzind [-n|--no-pause] [-h|--help] [PATH]" CYAN
+            _exit 0
+            ;;
+        -*)
+            output "Unknown option: ${1}" RED
+            _exit 1
+            ;;
+        *)
+            TARGET_DIR="$1"
+            ;;
+    esac
+    shift
+done
+TARGET_DIR="${TARGET_DIR:-$HOME}"
 output "Starting Fuzind..." PURPLE
 output "> Target: ${TARGET_DIR}" CYAN
-pause
+(( NO_PAUSE )) || pause
 # <======================================================>
 #  Validate dependencies
 # <======================================================>
