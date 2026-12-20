@@ -22,6 +22,16 @@ source "${SCRIPT_DIR}/../lib/parallel"
 # <==========================================================>
 #  [Functional] Gityank:
 # <==========================================================>
+#  Log command failure details to event stream
+# <==========================================================>
+log_fail_output() {
+    local line
+    while IFS= read -r line; do
+        [[ -n "$line" ]] && pevent "  > ${line}" YELLOW
+    done <<< "$1"
+}
+export -f log_fail_output
+# <==========================================================>
 #  Worker function to update a single repo
 # <==========================================================>
 update_repo() {
@@ -56,6 +66,7 @@ update_repo() {
             changed=1; repo_status="Cloned"
         else
             pevent "[FAIL] '${name}' failed to clone!" RED
+            log_fail_output "$output"
             plog "Failed!" RED
             [[ -n "${GITYANK_SUMMARY:-}" ]] && printf '%s\t%s\n' "$name" "Failed" >> "$GITYANK_SUMMARY"
             worker_cleanup
@@ -85,6 +96,7 @@ update_repo() {
                     pevent "[OK] '${name}' is up to date." GREEN
                 else
                     pevent "[FAIL] '${name}' failed to prune!" RED
+                    log_fail_output "$output"
                     plog "Failed!" RED
                     [[ -n "${GITYANK_SUMMARY:-}" ]] && printf '%s\t%s\n' "$name" "Failed" >> "$GITYANK_SUMMARY"
                     worker_cleanup
@@ -97,7 +109,7 @@ update_repo() {
                     "${git_prefix[@]}" git -C "$path" tag -d "${tag_list[@]}" >/dev/null 2>&1
                 fi
                 if output=$("${git_prefix[@]}" git -C "$path" fetch --depth=1 --prune --no-tags origin 2>&1 &&
-                    "${git_prefix[@]}" git -C "$path" reset --hard FETCH_HEAD 2>&1 &&
+                    "${git_prefix[@]}" git -C "$path" -c core.fileMode=false reset --hard FETCH_HEAD 2>&1 &&
                     new_head=$("${git_prefix[@]}" git -C "$path" rev-parse HEAD 2>/dev/null) &&
                     "${git_prefix[@]}" bash -c 'printf "%s\n" "$1" > "$2"' _ "$new_head" "$path/.git/shallow" 2>&1 &&
                     "${git_prefix[@]}" git -C "$path" reflog expire --expire=all --all 2>&1 &&
@@ -110,14 +122,15 @@ update_repo() {
                     fi
                 else
                     pevent "[FAIL] '${name}' failed to update!" RED
+                    log_fail_output "$output"
                     plog "Failed!" RED
                     [[ -n "${GITYANK_SUMMARY:-}" ]] && printf '%s\t%s\n' "$name" "Failed" >> "$GITYANK_SUMMARY"
                     worker_cleanup
                     return 1
                 fi
             fi
-        # Perform Git Pull
-        elif output=$("${git_prefix[@]}" git -C "$path" pull 2>&1); then
+        # Perform Git Pull (ignore fileMode during sync without altering .git/config)
+        elif output=$("${git_prefix[@]}" git -C "$path" -c core.fileMode=false pull 2>&1); then
             # Check if actually updated or up to date
             if [[ "$output" == *"Already up to date."* ]]; then
                 pevent "[OK] '${name}' is up to date." GREEN
@@ -127,6 +140,7 @@ update_repo() {
             fi
         else
             pevent "[FAIL] '${name}' failed to update!" RED
+            log_fail_output "$output"
             plog "Failed!" RED
             [[ -n "${GITYANK_SUMMARY:-}" ]] && printf '%s\t%s\n' "$name" "Failed" >> "$GITYANK_SUMMARY"
             worker_cleanup
