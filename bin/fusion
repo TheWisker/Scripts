@@ -166,7 +166,8 @@ ud_archkeyring() {
 #  Ensure builder runtime directory & signing key
 # <=================================================>
 ensure_builder_env() {
-    sudo install -d -o builder -g builder -m 755 /tmp/fusion /tmp/fusion/nucleus || return 1
+    sudo install -d -o builder -g builder -m 755 /tmp/fusion /tmp/fusion/{nucleus,build,pkg,srcpkg,log} || return 1
+    sudo chown -R builder:builder /tmp/fusion/{build,pkg,srcpkg,log} || return 1
     if ! mountpoint -q /tmp/fusion/nucleus; then
         sudo rm -rf /tmp/fusion/nucleus/*
         sudo mount -t tmpfs -o "rw,nodev,suid,size=50%,mode=755,uid=$(id -u builder),gid=$(id -g builder)" tmpfs /tmp/fusion/nucleus || return 1
