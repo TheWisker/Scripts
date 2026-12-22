@@ -89,9 +89,9 @@ mkdir -p "$TRACKDIR"
 # <=========================================================>
 case "$EVENT" in
     device_mounted)
+        [ -n "$MOUNTPOINT" ] || _exit 0
         > "$trackfile"
         shopt -s nullglob
-        [ -n "$MOUNTPOINT" ] || _exit 0
         clean_trash
         for target in "$MOUNTPOINT/"*.target; do
             esc="$(systemd-escape --path "$target")"

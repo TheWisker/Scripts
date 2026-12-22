@@ -1,4 +1,4 @@
-#!/bin/bash
+#!/bin/dash
 # <==================================================================>
 
 #    ██████╗ ██████╗ ██╗   ██╗██████╗       ███████╗██████╗ ██╗  ██╗
@@ -13,31 +13,40 @@
 # <==================================================================>
 #           Script for copying grub's EFI to fallback path
 # <==================================================================>
-#  [Imports] Input/Output:
-# <==================================================================>
-source "$(dirname "${BASH_SOURCE[0]}")/../lib/inout"
-# <==================================================================>
 #  Variables:
 # <==================================================================>
 origin="/boot/EFI/Stellarch/grubx64.efi" # Origin path
 destination="/boot/EFI/Boot/bootx64.efi" # Destination path
 # <==================================================================>
+#  Lightweight ANSI colored output
+# <==================================================================>
+output() {
+    local code='\033[1;37m'
+    case "$2" in
+        RED)    code='\033[1;31m';;
+        GREEN)  code='\033[1;32m';;
+        YELLOW) code='\033[1;33m';;
+        BLUE)   code='\033[1;34m';;
+    esac
+    printf '%b%s\033[0m\n' "$code" "$1"
+}
+# <==================================================================>
 #  [Sequential] Grub-Fbk:
 # <==================================================================>
 #  Check if root
 # <==================================================================>
-if [[ "$EUID" -ne 0 ]]; then
+if [ "$(id -u)" -ne 0 ]; then
     output "[grub-fbk] Must be run as root -> Aborting..." RED
     exit 1
 fi
 # <==================================================================>
 #  Check if origin exists
 # <==================================================================>
-[[ -f "$origin" ]] || { output "[grub-fbk] No grubx64.efi found -> Aborting..." RED; exit 1; }
+[ -f "$origin" ] || { output "[grub-fbk] No grubx64.efi found -> Aborting..." RED; exit 1; }
 # <==================================================================>
 #  Copy operation
 # <==================================================================>
-if [[ -f "$destination" ]] && cmp -s "$origin" "$destination"; then
+if [ -f "$destination" ] && cmp -s "$origin" "$destination"; then
     output "[grub-fbk] Files don't differ -> Skipping copy operation..." BLUE
 else
     output "[grub-fbk] Files differ -> Copying new grubx64.efi..." YELLOW

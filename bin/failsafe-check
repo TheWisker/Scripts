@@ -12,6 +12,9 @@
 #                     @Author: TheWisker
 # <=============================================================>
 #   Checks and reports automated BTRFS boot failsafe rollbacks
+LOCKFILE='/var/init-failsafe.lock'
+# Fast exit on clean non-interactive boots before sourcing shared libs
+[ ! -f "${LOCKFILE}" ] && [ ! -t 1 ] && exit 0
 # <=============================================================>
 #  [Imports] Input/Output & Utils:
 # <=============================================================>
@@ -28,7 +31,6 @@ TITLE='
 ██║     ██║  ██║██║███████╗███████║██║  ██║██║     ███████╗
 ╚═╝     ╚═╝  ╚═╝╚═╝╚══════╝╚══════╝╚═╝  ╚═╝╚═╝     ╚══════╝'
 # <=============================================================>
-LOCKFILE='/var/init-failsafe.lock'
 # <=============================================================>
 #  [Sequential] Failsafe-Check:
 # <=============================================================>
@@ -67,9 +69,10 @@ output "> Broken Subvolume:  ${FAILSAFE_BROKEN_SUBVOLUME:-Unknown}" RED !
 output "> Root Device:       ${FAILSAFE_ROOT_DEVICE:-Unknown}" BLUE !
 output "> Message:           ${FAILSAFE_MESSAGE:-No message provided.}" WHITE
 # <=============================================================>
-#  Send summarized desktop notification
+#  Send summarized desktop notification & cross-host alert
 # <=============================================================>
 notify 'Stellarch Failsafe' 'dialog-warning' 'System Rollback Executed' "Restored from: ${FAILSAFE_RESTORED_FROM:-Unknown}\nBroken root isolated for debugging."
+novacast notify 'Stellarch Failsafe: System Rollback Executed' "Restored from: ${FAILSAFE_RESTORED_FROM:-Unknown} | Broken: ${FAILSAFE_BROKEN_SUBVOLUME:-Unknown}" &>/dev/null || true
 # <=============================================================>
 #  Remove lockfile using targeted sudoers rule (or directly if root)
 # <=============================================================>

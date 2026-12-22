@@ -13,11 +13,23 @@
 # <=============================================>
 #              FZF Shared Utilites
 # <=============================================>
+#  Include Guard
+# <=============================================>
+[[ -n "${_LIB_FZFLIB_LOADED:-}" ]] && return 0
+readonly _LIB_FZFLIB_LOADED=1
+# <=============================================>
 #  [Imports] Utils:
 # <=============================================>
 source "$(dirname "${BASH_SOURCE[0]}")/utils" # Relative sourcing
 # <=============================================>
 #  [Functional] Fzflib:
+# <=============================================>
+fzflib_theme_args() {
+    printf '%s\n' \
+        --ansi --layout=reverse --border=rounded --margin=1 --padding=1 \
+        --color='fg:#cdd6f4,bg:-1,hl:#89b4fa,fg+:#ffffff,bg+:#313244,hl+:#f38ba8' \
+        --color='info:#cba6f7,prompt:#89b4fa,pointer:#f38ba8,marker:#a6e3a1,spinner:#f9e2af,header:#94e2d5'
+}
 # <=============================================>
 #  Initialize the library environment
 # <=============================================>

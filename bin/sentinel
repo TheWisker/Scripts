@@ -262,24 +262,16 @@ done < <(pacman -Qlq 2>/dev/null)
 total=${#files[@]}; count=0; percentage=0; last=-1
 # Declare orphans array
 orphans=()
-# Start visual spinner
-start_spinner 'Scanning critical paths [0%]'
+# Start visual spinner once
+start_spinner 'Scanning critical paths...'
 # Loop through all gathered executable files
 for file in "${files[@]}"; do
     # Increment processed counter
     ((count++))
-    # Calculate current percentage
-    (( total > 0 )) && percentage=$(( (count * 100) / total ))
-    # Update spinner only if percentage has increased
-    if [[ $percentage -gt $last ]]; then
-        stop_spinner
-        start_spinner "Scanning critical paths [${percentage}%]"
-        last=$percentage
-    fi
     # Check against orphan whitelist to skip authorized files
     [[ -n "$orphan_filter" ]] && [[ "$file" =~ $orphan_filter ]] && continue
-    # Check if the file belongs to any signed package in the local pacman db
-    if [[ -z "${owned_paths[$file]:-}" ]] && ! pacman -Qo "$file" &>/dev/null; then
+    # Check if the file belongs to any package in the preloaded pacman db
+    if [[ -z "${owned_paths[$file]:-}" ]]; then
         # Append to orphans array
         orphans+=("$file")
     fi

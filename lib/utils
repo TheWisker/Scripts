@@ -13,6 +13,11 @@
 # <=======================================>
 #            General Utilities
 # <=======================================>
+#  Include Guard
+# <=======================================>
+[[ -n "${_LIB_UTILS_LOADED:-}" ]] && return 0
+readonly _LIB_UTILS_LOADED=1
+# <=======================================>
 #  [Imports] Input/Output:
 # <=======================================>
 source "$(dirname "${BASH_SOURCE[0]}")/inout" # Relative sourcing
@@ -195,10 +200,10 @@ trap() {
     for sig in "${signals[@]}"; do
         # Normalize the signal
         local sigkey=${sig#SIG}
-        # Check if signal has already registered cmds
-        if [ -z "${TRAP_STACK[$sigkey]}" ]; then
+        # Check if signal has already registered cmds (avoid duplicate stacking)
+        if [ -z "${TRAP_STACK[$sigkey]:-}" ]; then
             TRAP_STACK[$sigkey]="$cmd"
-        else
+        elif [[ "; ${TRAP_STACK[$sigkey]}; " != *"; ${cmd}; "* ]]; then
             TRAP_STACK[$sigkey]="${TRAP_STACK[$sigkey]}; ${cmd}"
         fi
         # Use real trap command

@@ -313,8 +313,10 @@ run_command() {
             input opt "Enter value for <<${holder}>>: " BLUE
         fi
 
-        # Substitute all occurrences of the placeholder in the command for the choosed option
-        command=${command//<<${holder}>>/$opt}
+        # Safely quote option before substituting into eval command
+        local escaped_opt
+        printf -v escaped_opt '%q' "$opt"
+        command=${command//<<${holder}>>/$escaped_opt}
     done
 
     clear

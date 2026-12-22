@@ -1,0 +1,38 @@
+#!/bin/bash
+# <=======================================>
+
+#    ██████╗██╗     ██╗
+#   ██╔════╝██║     ██║
+#   ██║     ██║     ██║
+#   ██║     ██║     ██║
+#   ╚██████╗███████╗██║
+#    ╚═════╝╚══════╝╚═╝
+
+# <=======================================>
+#            @Author: TheWisker
+# <=======================================>
+#          Shared CLI Arg Helpers
+# <=======================================>
+[[ -n "${_LIB_CLI_LOADED:-}" ]] && return 0
+readonly _LIB_CLI_LOADED=1
+# <=======================================>
+source "$(dirname "${BASH_SOURCE[0]}")/inout"
+source "$(dirname "${BASH_SOURCE[0]}")/utils"
+# <=======================================>
+#  Abort when an option lacks its argument
+# <=======================================>
+cli_require_arg() {
+    local flag="$1" val="${2:-}"
+    if [[ -z "$val" ]]; then
+        output "Missing argument for ${flag}" RED
+        _exit 1
+    fi
+}
+# <=======================================>
+#  Abort on unknown CLI flag
+# <=======================================>
+cli_unknown_opt() {
+    output "Unknown option: ${1}" RED
+    _exit 1
+}
+# <=======================================>

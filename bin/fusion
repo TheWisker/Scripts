@@ -256,9 +256,10 @@ print_report() {
     done
     output "<=================================================>\n" PURPLE !
 
-    # Send Notification
+    # Send Notification & cross-host alert on failures
     if [ $fail_count -gt 0 ] || [ $issues_found -eq 1 ]; then
         notify "Fusion" "software-update-available" "Update Finished" "Success: ${success_count} | Failed: ${fail_count} | Issues: ${issues_found}"
+        [ $fail_count -gt 0 ] && novacast notify "Fusion: Update Failures (${fail_count})" "Success: ${success_count} | Failed: ${fail_count} | Issues: ${issues_found}" &>/dev/null || true
     else
         notify "Fusion" "software-update-available" "Update Finished" "All tasks completed successfully."
     fi

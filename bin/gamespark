@@ -66,14 +66,8 @@ SERVICES=(syncthing)
 #  Gamescope defaults (opt-out per game via ~/.config/gamespark)
 # <==============================================================================>
 GAMESCOPE="${GAMESCOPE:-1}"
-read -r DISP_W DISP_H < <(
-    hyprctl monitors -j 2>/dev/null \
-        | jq -r '(map(select(.focused)) + .)[0] | "\(.width) \(.height)"' 2>/dev/null
-)
-[[ "$DISP_W" =~ ^[0-9]+$ ]] || DISP_W=1920
-[[ "$DISP_H" =~ ^[0-9]+$ ]] || DISP_H=1080
-GAMESCOPE_W="${GAMESCOPE_W:-$DISP_W}"
-GAMESCOPE_H="${GAMESCOPE_H:-$DISP_H}"
+DISP_W="${DISP_W:-1920}"
+DISP_H="${DISP_H:-1080}"
 GAMESCOPE_ARGS=()
 # <==============================================================================>
 #  Lockfile used to prevent scheduled maintenance services from starting mid-game
@@ -126,16 +120,29 @@ if [[ -f "$CONFPATH" && -n "$game" ]]; then
     fi
 fi
 (( CLI_NO_GAMESCOPE )) && GAMESCOPE=0
-if [[ ${#GAMESCOPE_ARGS[@]} -eq 0 ]]; then
-    GAMESCOPE_ARGS=(-f -w "$GAMESCOPE_W" -h "$GAMESCOPE_H" -W "$DISP_W" -H "$DISP_H")
-fi
 # <==============================================================================>
 #  Check dependencies
 # <==============================================================================>
 REQ_PKGS=("gamemoderun:gamemode" "systemd-inhibit:systemd")
-[[ "$GAMESCOPE" == 1 ]] && REQ_PKGS+=("gamescope")
+[[ "$GAMESCOPE" == 1 ]] && REQ_PKGS+=("gamescope" "jq")
 [[ "$MANGOHUD" == 1 ]] && REQ_PKGS+=("mangohud")
 check_packages "${REQ_PKGS[@]}"
+# <==============================================================================>
+#  Query active monitor dimensions only when gamescope is enabled
+# <==============================================================================>
+if [[ "$GAMESCOPE" == 1 ]]; then
+    read -r DISP_W DISP_H < <(
+        hyprctl monitors -j 2>/dev/null \
+            | jq -r '(map(select(.focused)) + .)[0] | "\(.width) \(.height)"' 2>/dev/null
+    )
+    [[ "$DISP_W" =~ ^[0-9]+$ ]] || DISP_W=1920
+    [[ "$DISP_H" =~ ^[0-9]+$ ]] || DISP_H=1080
+fi
+GAMESCOPE_W="${GAMESCOPE_W:-$DISP_W}"
+GAMESCOPE_H="${GAMESCOPE_H:-$DISP_H}"
+if [[ ${#GAMESCOPE_ARGS[@]} -eq 0 ]]; then
+    GAMESCOPE_ARGS=(-f -w "$GAMESCOPE_W" -h "$GAMESCOPE_H" -W "$DISP_W" -H "$DISP_H")
+fi
 # <==============================================================================>
 #  Get game run command properly
 # <==============================================================================>
