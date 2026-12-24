@@ -384,6 +384,8 @@ verify_gpg() {
     local ultimate_trust=$(grep -c '^\[GNUPG:\] TRUST_ULTIMATE' "$status_file" || echo 0)
     # Delete status file
     rm -f "$status_file"
+    # Check if GPG command succeded and signature was valid and ultimate trust
+    [[ $sc -eq 0 && $valid_sig -gt 0 && $ultimate_trust -gt 0 ]] || return 1
     # Check if item is zstd tarball
     if [[ "$ext" == 'tzst' ]]; then
         # Unpack GPG binary into zstd tarball
@@ -398,8 +400,6 @@ verify_gpg() {
             return 1
         fi
     fi
-    # Check if GPG command succeded and signature was valid and ultimate trust
-    [[ $sc -eq 0 && $valid_sig -gt 0 && $ultimate_trust -gt 0 ]] || return 1
     return 0
 }
 # <=======================================================================>
@@ -413,13 +413,12 @@ source_metadata() {
     case "$ext" in
         cmd)
             # Extract signed file contents
-            metadata="$(sed '/^-----BEGIN PGP SIGNED MESSAGE-----/,/^$/d; /^-----BEGIN PGP SIGNATURE-----/,$d' "$file" | head -n 30)" 2>/dev/null || return 1
+            metadata="$(sed '/^-----BEGIN PGP SIGNED MESSAGE-----/,/^$/d; /^-----BEGIN PGP SIGNATURE-----/,$d' "$file")" 2>/dev/null || return 1
             ;;
         tzst)
             # Extract metadata from zstd tarball
             metadata="$(tar -I zstd -xOf "$file" metadata.sig 2>/dev/null | \
-                        sed '/^-----BEGIN PGP SIGNED MESSAGE-----/,/^$/d; /^-----BEGIN PGP SIGNATURE-----/,$d' | \
-                        head -n 30)" 2>/dev/null || return 1
+                        sed '/^-----BEGIN PGP SIGNED MESSAGE-----/,/^$/d; /^-----BEGIN PGP SIGNATURE-----/,$d')" 2>/dev/null || return 1
         ;;
         *) return 1;;
     esac
@@ -512,10 +511,8 @@ strip() {
             sed '/^-----BEGIN PGP SIGNED MESSAGE-----/,/^$/d; /^-----BEGIN PGP SIGNATURE-----/,$d' "$lock_file" > "$tmp_file"
             ;;
         tzst)
-            if tar -tf "$lock_file" &>/dev/null; then
-                # Extract metadata and strip it of its signature
-                tar -xOf "$lock_file" metadata.sig 2>/dev/null | \
-                sed '/^-----BEGIN PGP SIGNED MESSAGE-----/,/^$/d; /^-----BEGIN PGP SIGNATURE-----/,$d' > "$tmp_file" || return 1
+            if tar -tf "$lock_file" &>/dev/null && tar -xOf "$lock_file" metadata.sig 2>/dev/null | \
+                sed '/^-----BEGIN PGP SIGNED MESSAGE-----/,/^$/d; /^-----BEGIN PGP SIGNATURE-----/,$d' > "$tmp_file"; then
                 # Append tree structure of the data
                 echo "TREE=\"$(tar -tf "$lock_file" | tree --fromfile)\"" >> "$tmp_file"
             else
@@ -636,10 +633,10 @@ execute_item() {
                 echo "$CMD" > "$script"
                 # Export for PTY
                 export CPATH DISPLAY WAYLAND_DISPLAY XDG_RUNTIME_DIR
-                # Execute in PTY
-                SHELL=/bin/bash script -q -e -f -c 'cd "$CPATH" || exit 1; bash "'"$script"'"; sleep 0.2' /dev/null | tee "$LAST_FILE"
-                # Get exit code
-                excode=$?
+                # Execute in PTY (preserve command exit code across sleep and tee)
+                SHELL=/bin/bash script -q -e -f -c 'cd "$CPATH" || exit 1; bash "'"$script"'"; _rc=$?; sleep 0.2; exit $_rc' /dev/null | tee "$LAST_FILE"
+                # Get exit code from script, not tee
+                excode=${PIPESTATUS[0]}
                 # Clean script
                 rm -f "$script"
                 # Print newline
@@ -842,6 +839,8 @@ await_response() {
         [ ${#TARGET_HOSTS[@]} -eq 0 ] && targets=($(get_known_hosts)) || targets=("${TARGET_HOSTS[@]}")
         # Get counter and total
         local count=0 total=${#targets[@]} is_match=0
+        # Track non-matching tzst items so they are only decrypted once
+        local -A checked_tzst=()
         start_spinner "Awaiting ${total} response(s)"
         # Loop indefinitely
         while true; do
@@ -855,9 +854,11 @@ await_response() {
                     case "${item##*.}" in
                         cmd) grep -q "RICOCHET_ID='${id}'" "$item" 2>/dev/null && is_match=1;;
                         tzst)
+                            [[ -n "${checked_tzst[$item]:-}" ]] && continue
                             gpg --homedir "$GPG_DIR" --batch --yes --quiet --decrypt "$item" 2>/dev/null | \
                             tar -I zstd -xOf - metadata.sig 2>/dev/null | \
                             grep -q "RICOCHET_ID='${id}'" && is_match=1
+                            [[ $is_match -eq 0 ]] && checked_tzst["$item"]=1
                             ;;
                     esac
                     # Check if its our response
@@ -937,15 +938,20 @@ sub_open() {
 }
 # <=======================================================================>
 sub_clip() {
-    check_packages 'xclip'
-    # Get localhost clipboard contents
-    local clipboard="$(xclip -selection clipboard -o 2>/dev/null)"
+    local clipboard
+    # Get localhost clipboard contents (Wayland first, X11 fallback)
+    if [[ -n "${WAYLAND_DISPLAY:-}" ]] && command -v wl-paste &>/dev/null; then
+        clipboard="$(wl-paste -n 2>/dev/null)"
+    else
+        check_packages 'xclip'
+        clipboard="$(xclip -selection clipboard -o 2>/dev/null)"
+    fi
     # Check if localhost clipboard is empty
     [ -z "$clipboard" ] && { output 'Clipboard is currently empty.' RED; return 1; }
     # Output part of clipboard to allow checking if it has what user thinks it does
     output "Clipboard: ${clipboard:0:16}" YELLOW ! !; [ ${#clipboard} -gt 16 ] && output "...{$(( ${#clipboard} - 16 ))}" YELLOW ! !; output '' OFF;
-    # Cast the command to the selected target hosts
-    sub_run "echo -n '$(echo -n "$clipboard" | base64 -w 0)' | base64 -d | nohup xclip -selection clipboard &>/dev/null"
+    # Cast the command to the selected target hosts (Wayland first, X11 fallback)
+    sub_run "echo -n '$(echo -n "$clipboard" | base64 -w 0)' | base64 -d | (if [ -n \"\${WAYLAND_DISPLAY:-}\" ] && command -v wl-copy >/dev/null 2>&1; then nohup wl-copy &>/dev/null; else nohup xclip -selection clipboard &>/dev/null; fi)"
 }
 # <=======================================================================>
 sub_notify() {
@@ -1065,16 +1071,21 @@ sub_ricochet() {
     [ -z "$FLAG_TTL" ] && FLAG_TTL='3600'
     # Get unique task identifier
     local id="$(echo -n "$(date +%s)${cmd}cmd${LOCALHOST}" | sha256sum | awk '{print $1}')"
-    # Cast the command to the selected target hosts
-    local cmd="NOVACAST_RICOCHET_ID=${id} $(dirname "${BASH_SOURCE[0]}")/novacast -h ${LOCALHOST} echo \"\$(${cmd//\'/\'\\\'\'})\"" type='cmd' id="$id"; cast_command
+    # Cast the command to the selected target hosts (base64-encoded to preserve quotes/expansions)
+    local cmd_b64="$(base64 -w 0 <<< "$cmd")"
+    local cmd="NOVACAST_RICOCHET_ID=${id} $(dirname "${BASH_SOURCE[0]}")/novacast -h ${LOCALHOST} echo \"\$(bash -c \"\$(echo -n '${cmd_b64}' | base64 -d)\")\"" type='cmd' id="$id"; cast_command
     await_response "$id" cmd
 }
 # <=======================================================================>
 sub_screenshot() {
-    # Define command to execute
+    # Define command to execute (Wayland grim first for Hyprland permissions, X11 fallback)
     local cmd="$(cat <<- EOF
 		img="\$(mktemp --suffix=.png)"
-		import -window root "\$img"
+		if [ -n "\${WAYLAND_DISPLAY:-}" ] && command -v grim >/dev/null 2>&1; then
+			grim "\$img"
+		else
+			import -window root "\$img"
+		fi
 		$(dirname "${BASH_SOURCE[0]}")/novacast -h ${LOCALHOST} open "\$img"
 		rm -f "\$img"
 		EOF
@@ -1131,7 +1142,12 @@ sub_diff() {
     # Get unique task identifier
     local id="$(echo -n "$(date +%s)${cmd}cmd${LOCALHOST}" | sha256sum | awk '{print $1}')"
     # Cast the command to the selected target hosts
-    local cmd="export NOVACAST_RICOCHET_ID=${id}; ${cmd}" type="$type" id="$id"; cast_command "$lfile"
+    local cmd="export NOVACAST_RICOCHET_ID=${id}; ${cmd}" type="$type" id="$id"
+    if [[ -n "$lfile" ]]; then
+        cast_command "$lfile"
+    else
+        cast_command
+    fi
     await_response "$id" {cmd,tzst}
 }
 # <=======================================================================>
@@ -1391,11 +1407,12 @@ sub_daemon() {
         [[ "$file" == *.cmd || "$file" == *.tzst ]] || continue
         # Sleep to allow others to process it first (like ricochet listeners)
         sleep 5; [ -f "${INBOX_DIR}/${file}" ] || continue
+        # Read origin before launching kitty so acquire_item rename cannot race it
+        local origin=''
+        [[ "$file" == *.cmd ]] && origin="$(sed -n 's/^ORIGIN=//p' "${INBOX_DIR}/${file}" | tr -d \')" || origin='Encrypted (.tzst)'
         # Run inbox item in new kitty window
         kitty --class novacast-run -e "$(dirname "${BASH_SOURCE[0]}")/novacast" cmd "${INBOX_DIR}/${file}" &>/dev/null &
         # Notify user of command received
-        local origin=''
-        [[ "$file" == *.cmd ]] && origin="$(sed -n 's/^ORIGIN=//p' "${INBOX_DIR}/${file}" | tr -d \')" || origin='Encrypted (.tzst)'
         notify 'Novacast' 'emblem-synchronizing' 'Command Received' "Host: ${origin:-Unknown}"; sound 'message-new-instant'
         # Output current entry line
         output "Received item: " BLUE ! !; output "$file" CYAN;
